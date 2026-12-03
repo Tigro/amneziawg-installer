@@ -7,6 +7,7 @@ fi
 
 # ==============================================================================
 # Скрипт для установки и настройки AmneziaWG 3.x (3.1 по умолчанию; 2.0 по флагу, а также на ядрах старее 6.7 и на 32-битном ARM) на Ubuntu/Debian серверах
+# RPM-ветка (dnf, COPR, firewalld): Fedora 44/45, CentOS Stream 9/10, AlmaLinux 9/10, Rocky Linux 9/10, RHEL 9/10
 # Автор: @bivlked
 # Версия: 6.6.0
 # Дата: 2026-12-02
@@ -83,6 +84,40 @@ MANAGE_SCRIPT_SHA256="b1acf072ea4e99bcc73b4a7c3aa12b815ec8444d55f4ef370161d56158
 # tarball-SHA - тег можно переместить, immutable-коммит нельзя).
 AWG2_PIN_TAG="v3.1.20261113-02"
 AWG2_PIN_COMMIT="63ed35de3d3f135b17e8eae0b84949e7700303be"
+
+# -----------------------------------------------------------------------------
+# RPM-путь: Fedora, CentOS Stream, RHEL и клоны (AlmaLinux, Rocky).
+#
+# Модуль ядра здесь всегда приходит пакетом из COPR tigro/amneziawg и НИКОГДА не
+# собирается из исходников: DKMS на этом пути не участвует вовсе. EL носит
+# модуль через weak-updates (одно собранное ядро на весь мажорный EL, переживает
+# обновления kernel-*.x), Fedora - через akmods (пересборка под каждое ядро
+# службой akmods). Поэтому на RPM-пути нет ни gcc, ни kernel-devel, ни пина
+# исходника, ни hold: их роль выполняют пакеты и weak-updates.
+#
+# Chroot'ы COPR (проверено 2026-12-03, для x86_64 и aarch64 одинаково):
+#   fedora-44, fedora-45            -> akmod-amneziawg, kmod-amneziawg, amneziawg-tools
+#   centos-stream-9, centos-stream-10 -> kmod-amneziawg, amneziawg-tools
+#   rhel-9, rhel-10                 -> kmod-amneziawg, amneziawg-tools
+# Последний - тот же путь, что COPR отдаёт для AlmaLinux и Rocky: они ABI-совместимы
+# с RHEL, поэтому ездят на rhel-$releasever, а не на собственном chroot.
+# -----------------------------------------------------------------------------
+AWG_PKG_MGR=""          # apt | dnf - заполняет check_os_version, от него зависит весь RPM-путь
+AWG_EL_MAJOR=""         # 9 | 10 - только у EL-семейств (centos, almalinux, rocky, rhel)
+AWG_COPR_PROJECT="tigro/amneziawg"
+AWG_COPR_REPO_ID="copr:copr.fedorainfracloud.org:tigro:amneziawg"
+AWG_COPR_BASE="https://download.copr.fedorainfracloud.org/results/tigro/amneziawg"
+AWG_COPR_REPO_FILE="/etc/yum.repos.d/amneziawg-copr.repo"
+# EPEL нужен на EL ради qrencode и fail2ban: в BaseOS/AppStream/CRB их нет
+# (замер 2026-12-03 по репозиториям CentOS Stream 9/10 и AlmaLinux 9/10), а
+# репозитория Extras на EL9/EL10 больше не существует - 404 на repomd.xml.
+AWG_EPEL_RPM_URL="https://dl.fedoraproject.org/pub/epel/epel-release-latest-%s.noarch.rpm"
+AWG_RPM_TOOLS="amneziawg-tools"
+AWG_RPM_MODULE_FEDORA="akmod-amneziawg"
+AWG_RPM_MODULE_EL="kmod-amneziawg"
+# Пакеты apt-пути, которые на RPM нельзя ни ставить, ни оставлять: amneziawg-dkms
+# несёт второе дерево исходников модуля с тем же именем amneziawg.
+AWG_RPM_FOREIGN_PKGS="amneziawg-dkms amneziawg-kmod-amnezia"
 
 # Флаги CLI
 UNINSTALL=0; HELP=0; HELP_EXIT_RC=0; NO_REBOOT=0; DIAGNOSTIC=0; VERBOSE=0; NO_COLOR=0; AUTO_YES=0; NO_TWEAKS=0; NO_CPS=0; NO_PSK=0; NO_PREBUILT=0; CLIENT_IPV6_DIRECT=0; KEEP_PACKAGES=""; CLIENTS_SUBDIR=0
@@ -519,6 +554,15 @@ die()       { log_error "КРИТИЧЕСКАЯ ОШИБКА: $1"; log_error "У
 _apt_noretry_enable() {
     local tmp="${APT_NORETRY_CONF}.tmp.$$" eff="" err="" rc=0 soft=0
     [[ "${1:-}" == "--soft" ]] && soft=1
+    # RPM-путь: CVE-2026-109518 - про apt, а его здесь нет: dnf не читает
+    # /etc/apt/apt.conf.d и повторы скачивания считает по-своему
+    # (retries= в /etc/dnf/dnf.conf, по умолчанию 10). Писать apt-файл на Fedora
+    # значило бы оставить в системе мусор, который никто не читает и никто не
+    # снимает: _install_cleanup тоже смотрит на apt-пути.
+    if _rpm_on; then
+        log_debug "RPM-путь: запрет повторов apt (CVE-2026-109518) не применяется - apt нет."
+        return 0
+    fi
     # Временный файл убитого запуска: apt ругался бы на него в каждой команде.
     # Второй экземпляр установщика сюда не доходит - его отсекает flock в
     # initialize_setup.
@@ -731,7 +775,7 @@ _ppa_dns_verdict() {
 show_help() {
     cat << 'EOF'
 Использование: sudo bash install_amneziawg.sh [ОПЦИИ]
-Скрипт для установки и настройки AmneziaWG (по умолчанию поколение 3.1; 2.0 по флагу или автоматически, где установщик 3.1 не ставит) на Ubuntu (24.04 / 26.04) и Debian (12 / 13).
+Скрипт для установки и настройки AmneziaWG (по умолчанию поколение 3.1; 2.0 по флагу или автоматически, где установщик 3.1 не ставит) на Ubuntu (24.04 / 26.04), Debian (12 / 13), Fedora (44 / 45), CentOS Stream (9 / 10), AlmaLinux (9 / 10), Rocky Linux (9 / 10) и RHEL (9 / 10).
 
 Опции:
   -h, --help            Показать эту справку и выйти
@@ -943,26 +987,112 @@ check_os_version() {
     fi
     export OS_ID OS_VERSION OS_CODENAME
 
-    # Поддерживаемые ОС
-    local supported=0
+    # Поддерживаемые ОС. Это ЕДИНСТВЕННЫЙ блок case в функции: тест
+    # tests/test_os_support_matrix.bats читает его буквально - ветки обязаны
+    # совпадать с семействами из docs/support-matrix.json, каждое сравнение быть
+    # только вида "$OS_VERSION" == "<версия>", а ветки-заглушки (*) здесь нет.
+    # Поэтому сюда попало и всё, что выбирается по семейству (подпись релиза,
+    # менеджер пакетов): выбор по имени семейства сравнением версий не является и
+    # счёт теста не ломает. Всё, что обращается к OS_VERSION иначе, обязано жить
+    # за пределами блока - об этом написано под esac.
+    local supported=0 el_family=0
+    # Подпись релиза для читателя: ID из os-release сам по себе ничего не говорит
+    # - centos это CentOS Stream, rocky - Rocky Linux. Те же подписи, что в объекте
+    # display матрицы docs/support-matrix.json.
+    local os_label
+    os_label="${OS_ID^}"
+    AWG_PKG_MGR=""
+    AWG_EL_MAJOR=""
     case "$OS_ID" in
         ubuntu)
+            os_label="Ubuntu"
+            AWG_PKG_MGR="apt"
             if [[ "$OS_VERSION" == "24.04" || "$OS_VERSION" == "26.04" ]]; then
                 supported=1
             fi
             ;;
         debian)
+            os_label="Debian"
+            AWG_PKG_MGR="apt"
             if [[ "$OS_VERSION" == "12" || "$OS_VERSION" == "13" ]]; then
+                supported=1
+            fi
+            ;;
+        # RPM-семейства. Версии перечислены буквально, списком из матрицы:
+        # test_os_support_matrix.bats сверяет этот список с матрицей в обе стороны,
+        # поэтому «Fedora 46» сама собой сюда не попадёт - её надо добавить
+        # осознанно, когда COPR начнёт её собирать.
+        fedora)
+            os_label="Fedora"
+            # Модуль собирается akmods под каждое ядро, EL-мажор здесь нет.
+            AWG_PKG_MGR="dnf"
+            if [[ "$OS_VERSION" == "44" || "$OS_VERSION" == "45" ]]; then
+                supported=1
+            fi
+            ;;
+        centos)
+            # CentOS Stream: ID=centos; Stream 8 мёртв, CentOS Linux с таким ID
+            # давно вне поддержки, так что это всегда Stream.
+            os_label="CentOS Stream"
+            AWG_PKG_MGR="dnf"
+            el_family=1
+            if [[ "$OS_VERSION" == "9" || "$OS_VERSION" == "10" ]]; then
+                supported=1
+            fi
+            ;;
+        almalinux)
+            os_label="AlmaLinux"
+            AWG_PKG_MGR="dnf"
+            el_family=1
+            if [[ "$OS_VERSION" == "9" || "$OS_VERSION" == "10" ]]; then
+                supported=1
+            fi
+            ;;
+        rocky)
+            os_label="Rocky Linux"
+            AWG_PKG_MGR="dnf"
+            el_family=1
+            if [[ "$OS_VERSION" == "9" || "$OS_VERSION" == "10" ]]; then
+                supported=1
+            fi
+            ;;
+        rhel)
+            os_label="RHEL"
+            AWG_PKG_MGR="dnf"
+            el_family=1
+            if [[ "$OS_VERSION" == "9" || "$OS_VERSION" == "10" ]]; then
                 supported=1
             fi
             ;;
     esac
 
+    # Старший номер Enterprise Linux: он выбирает chroot COPR и пакет модуля.
+    # Вне блока case намеренно - тест сверяет с матрицей КАЖДОЕ упоминание
+    # OS_VERSION внутри блока, а это упоминание не сравнение версий, и внутри
+    # блока оно выглядело бы как ещё одна поддерживаемая версия.
+    if [[ "$el_family" -eq 1 ]]; then
+        AWG_EL_MAJOR="$OS_VERSION"
+    fi
+    export AWG_PKG_MGR AWG_EL_MAJOR
+
+    # Подпись наружу: $OS_LABEL читается функциями RPM-пути (подсказки, отчёт
+    # --diagnostic), чтобы везде звучало одно и то же имя релиза.
+    export OS_LABEL="$os_label"
+
     if [[ "$supported" -eq 1 ]]; then
-        log "ОС: ${OS_ID^} $OS_VERSION ($OS_CODENAME) — поддерживается"
+        if [[ -n "$OS_CODENAME" ]]; then
+            log "ОС: $os_label $OS_VERSION ($OS_CODENAME) — поддерживается"
+        else
+            # У RPM-выпусков VERSION_CODENAME пустой: кодовых имён Fedora в
+            # os-release нет, у EL его никогда не было.
+            log "ОС: $os_label $OS_VERSION — поддерживается"
+        fi
+        if [[ "$AWG_PKG_MGR" == "dnf" ]]; then
+            log "Пакеты: dnf, модуль ядра берётся пакетом из COPR $AWG_COPR_PROJECT (DKMS не используется)."
+        fi
     else
-        log_warn "Обнаружена $OS_ID $OS_VERSION ($OS_CODENAME). Скрипт протестирован на Ubuntu 24.04/26.04 и Debian 12/13."
-        log_warn "Для сервера берите выпуск с поддержкой: Ubuntu 24.04 LTS, 26.04 LTS или Debian 13."
+        log_warn "Обнаружена $OS_ID $OS_VERSION ($OS_CODENAME). Скрипт протестирован на Ubuntu 24.04/26.04 и Debian 12/13, на Fedora 44, Fedora 45, CentOS Stream 9, CentOS Stream 10, а также на AlmaLinux 9, AlmaLinux 10, Rocky Linux 9, Rocky Linux 10, RHEL 9 и RHEL 10."
+        log_warn "Для сервера берите выпуск с поддержкой: Ubuntu 24.04 LTS, 26.04 LTS, Debian 13, Fedora 44/45 или Enterprise Linux 9/10 - AlmaLinux, Rocky Linux либо RHEL."
         if [[ "$AUTO_YES" -eq 0 ]]; then
             read -rp "Продолжить? [y/N]: " confirm < /dev/tty
             if ! [[ "$confirm" =~ ^[[:space:]]*[Yy]([Ee][Ss])?[[:space:]]*$ ]]; then die "Отмена."; fi
@@ -973,6 +1103,16 @@ check_os_version() {
 }
 
 check_kernel_version() {
+    # RPM-путь проверяет ядро иначе, и здесь он выходит сразу. Модуль берётся
+    # пакетом из COPR и ни под какое ядро не собирается, поэтому предупреждение
+    # «старее 5.15 - DKMS-сборка падает» на RPM ложь по построению: сборки нет.
+    # Хуже того, на штатном EL9 (ядро 5.14) оно срабатывало бы на КАЖДОЙ машине и
+    # требовало бы подтверждения там, где ничего не сломано. Проверяется вместо
+    # этого факт модуля для текущего ядра - это делает шаг 2 (_rpm_module_wait).
+    if _rpm_on; then
+        log "Ядро $(uname -r): на RPM модуль приходит пакетом, проверка минимальной версии для DKMS-сборки не применяется."
+        return 0
+    fi
     # Модуль AmneziaWG (любого поколения) собирается через DKMS против ядра хоста. На ядрах
     # старше 5.15 (Ubuntu < 22.04, напр. 5.4 на 20.04) сборка обычно падает уже
     # на шаге 2 - невнятным package-failure. Предупреждаем ЯВНО и рано, до
@@ -1005,6 +1145,20 @@ _kernel_supports_awg3() {
     # Возвращает 0, если версия ядра >= 6.7 - там модуль берём из PPA как есть.
     # Возвращает 1, если ядро старее 6.7 - там профиль 2.0, а модуль собирается из
     # пинового тега (_install_pinned_awg2_module).
+    #
+    # 🔴 На RPM-пути проверка НЕ применяется, и это не поблажка, а другой смысл.
+    # Порог 6.7 - про СПОСОБ сборки модуля: на PPA/DKMS ниже 6.7 ставился 3.0-код,
+    # и установщик сознательно уходил на пиновый 2.0. Здесь модуль не собирается
+    # вовсе: kmod-amneziawg из COPR несёт одну и ту же версию на EL9 с ядром 5.14 и
+    # на Fedora с ядром 7.x, а EL9 с 5.14 по этому порогу получил бы 2.0 на модуле,
+    # который третью линию понимает. Профиль на RPM решает проба: awg31_tools_support
+    # и awg31_module_support (шаг 3), а не версия ядра.
+    # Читаем AWG_PKG_MGR, а не /etc/os-release: bats и update-client-tables.sh
+    # вызывают функцию изолированно, и источник решения должен быть один и явный.
+    # Пустое значение = apt-поведение, поэтому все прежние тесты проходят без изменений.
+    if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+        return 0
+    fi
     # ⚠️ Имя историческое, читать его буквально НЕЛЬЗЯ. Порог 6.7 появился 30-31 jul
     # 2026: 3.0-код звал nla_put_uint, которой до mainline v6.7 не было, и на 6.1
     # (Debian 12) сборка падала с 'implicit declaration of nla_put_uint'. 31 jul
@@ -1833,7 +1987,7 @@ _awg31_post_fallback() {
         die "Профиль AmneziaWG 3.1 здесь не поднять: установленные инструменты awg не понимают параметры третьей линии (код причины: tools_old), и набор параметров 2.0 через них тоже не применился. Чаще всего это значит, что инструменты старее модуля ядра: с модулем третьей линии они не задают диапазоны H1-H4. Обновите инструменты (apt-get update && apt-get install --only-upgrade amneziawg-tools) и запустите установщик снова; init не изменён."
     fi
     if (( _crc != 0 )); then
-        die "Профиль AmneziaWG 3.1 здесь не поднять ($(_awg31_fallback_reason "$code"), код причины: ${code}), а набор параметров 2.0 модуль не принял или вернул не теми значениями. Рабочего 2.0 на этой машине установщик не видит, поэтому дальше не идёт; init не изменён. Запустите с --verbose, чтобы увидеть, на чём остановилась проба, и проверьте модуль: modprobe amneziawg; dkms status."
+        die "Профиль AmneziaWG 3.1 здесь не поднять ($(_awg31_fallback_reason "$code"), код причины: ${code}), а набор параметров 2.0 модуль не принял или вернул не теми значениями. Рабочего 2.0 на этой машине установщик не видит, поэтому дальше не идёт; init не изменён. Запустите с --verbose, чтобы увидеть, на чём остановилась проба, и проверьте модуль: modprobe amneziawg; $(_awg_module_probe_hint)."
     fi
     AWG_PROTOCOL_FALLBACK="$code"
     export AWG_PROTOCOL
@@ -2219,6 +2373,13 @@ install_packages() {
     local packages=("$@")
     local to_install=()
     local pkg
+    # RPM-ветка стоит в начале, а не обёрткой вокруг функции: apt-код ниже должен
+    # остаться байт в байт прежним, потому что на него смотрят тесты, сверяющие сам
+    # текст apt-команд. Контракт при этом один: назначить пакеты или умереть.
+    if _rpm_on; then
+        _rpm_install_packages "${packages[@]}"
+        return $?
+    fi
     log "Проверка пакетов: ${packages[*]}..."
     for pkg in "${packages[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
@@ -2332,11 +2493,746 @@ install_packages() {
 }
 
 cleanup_apt() {
+    # RPM-путь: apt-get clean и /var/lib/apt/lists здесь нет вовсе. Своих кэшей
+    # установщик не оставляет: dnf чистит metadata сам, а dnf clean всех репозиториев
+    # трогать нельзя - это кэш чужих репозиториев на сервере пользователя.
+    if _rpm_on; then
+        log_debug "RPM-путь: очистка кэша apt не применяется."
+        return 0
+    fi
     log "Очистка apt..."
     apt-get clean || log_warn "Ошибка apt-get clean"
     rm -rf /var/lib/apt/lists/* || log_warn "Ошибка rm /var/lib/apt/lists/*"
     log "Кэш apt очищен."
 }
+
+# ==============================================================================
+# RPM-путь: dnf, COPR и firewalld - Fedora, CentOS Stream, RHEL, AlmaLinux, Rocky.
+#
+# Всё, чем RPM-путь отличается от apt, собрано здесь, а общие шаги вызывают его по
+# признаку AWG_PKG_MGR=dnf. apt-код не переписан: на него держатся десятки тестов,
+# которые сверяют сам текст apt-команд, и обёртка над ними была бы риском ради
+# красоты. У решения обратная сторона: RPM-ветка обязана держать тот же контракт,
+# что install_packages (назначить пакеты или умереть), иначе шаг 3 обнаружит
+# отсутствующий awg уже посреди генерации конфигов.
+# ==============================================================================
+
+# _awg_pkg_family : apt | dnf | пусто по ID из os-release. Детектор независим от
+# check_os_version, потому что нужен там, где шаг 0 не запускается: --diagnostic,
+# --uninstall, manage после перезагрузки.
+_awg_pkg_family() {
+    local id="${OS_ID:-}"
+    if [[ -z "$id" && -r /etc/os-release ]]; then
+        # shellcheck source=/dev/null disable=SC1091
+        id=$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")
+    fi
+    case "$id" in
+        ubuntu|debian) printf 'apt' ;;
+        # centos - это CentOS Stream: ID=centos дают и Stream, и мёртвый CentOS
+        # Linux; версии 9 и 10 из матрицы различать нечем, Linux 7/8 не поддержаны
+        # нигде, а Stream 8 мёртв.
+        fedora|centos|almalinux|rocky|rhel) printf 'dnf' ;;
+        *) printf '' ;;
+    esac
+}
+
+# _os_vars_fill : заполнить OS_ID / OS_VERSION / OS_CODENAME из /etc/os-release,
+# если их ещё никто не заполнил. Нужен потому, что ранние точки входа
+# (--repair-module, --diagnostic, --uninstall, --ipopts-guard) не проходят через
+# check_os_version, а функциям RPM-пути нужно семейство: от него зависят имя
+# пакета модуля и chroot COPR.
+_os_vars_fill() {
+    [[ -n "${OS_ID:-}" ]] && return 0
+    [[ -r /etc/os-release ]] || return 0
+    local out
+    # Значения читаются через подоболочку: os-release определяет переменные вида
+    # ID, VERSION_ID, HOME_URL и не должен разбрасывать их по оболочке установщика.
+    out=$(. /etc/os-release 2>/dev/null && printf '%s\n%s\n%s\n' "${ID:-}" "${VERSION_ID:-}" "${VERSION_CODENAME:-}") || out=""
+    [[ -n "$out" ]] || return 0
+    OS_ID="$(printf '%s\n' "$out" | sed -n 1p)"
+    OS_VERSION="$(printf '%s\n' "$out" | sed -n 2p)"
+    OS_CODENAME="$(printf '%s\n' "$out" | sed -n 3p)"
+    [[ -n "$OS_ID" ]] || return 0
+    log_debug "OS_* взяты из /etc/os-release: $OS_ID $OS_VERSION"
+    return 0
+}
+
+# _rpm_on : 0, если этот запуск ставит пакеты через dnf. Признак берётся из
+# AWG_PKG_MGR, который выставил check_os_version; если шага 0 в запуске не было,
+# смотрим на os-release. Специально НЕ завязано на наличие dnf в PATH: dnf стоит
+# и на Ubuntu, и это не значит, что ставить надо им.
+# Вызывается НЕ в подоболочке (`if _rpm_on`), поэтому здесь же доопределяются
+# OS_* - иначе _rpm_module_pkg и _rpm_target на --repair-module видели бы пустой
+# OS_ID и выбрали бы EL-пакет на Fedora.
+_rpm_on() {
+    local mgr="${AWG_PKG_MGR:-}"
+    if [[ -z "$mgr" ]]; then
+        mgr="$(_awg_pkg_family)"
+        _os_vars_fill
+    fi
+    [[ "$mgr" == "dnf" ]]
+}
+
+# _rpm_target : chroot COPR для текущей ОС, пустота - если COPR её не собирает.
+# AlmaLinux и Rocky ездят на rhel-$releasever: COPR публикует для них тот же путь,
+# что для RHEL, потому что они ABI-совместимы с RHEL, а не со своим chroot.
+_rpm_target() {
+    case "${OS_ID:-}" in
+        fedora)           printf '%s' "fedora-${OS_VERSION:-}" ;;
+        centos)           printf '%s' "centos-stream-${OS_VERSION:-}" ;;
+        almalinux|rocky|rhel) printf '%s' "rhel-${OS_VERSION:-}" ;;
+        *)                printf '' ;;
+    esac
+}
+
+# _rpm_module_pkg : пакет, несущий модуль ядра. На Fedora - akmod (пересборка под
+# каждое ядро службой akmods), на EL - kmod (одна сборка на мажорный EL, живёт в
+# weak-updates). Единственный случай, где Fedora и EL расходятся пакетами.
+_rpm_module_pkg() {
+    if [[ "${OS_ID:-}" == "fedora" ]]; then
+        printf '%s' "$AWG_RPM_MODULE_FEDORA"
+    else
+        printf '%s' "$AWG_RPM_MODULE_EL"
+    fi
+}
+
+# _rpm_repo_write : положить .repo-файл COPR. baseurl и gpgkey пишутся с
+# dollar-переменными dnf ($basearch), поэтому текст собирается из одинарных
+# кусков: иначе в файл уехал бы путь, подставленный этой оболочкой, и репозиторий
+# был бы сломан на любой архитектуре, кроме той, где установщик запускали.
+_rpm_repo_write() { # $1 - chroot COPR
+    local chroot="${1:-}" tmp
+    [[ -n "$chroot" ]] || { log_error "Не удалось определить chroot COPR для ${OS_ID:-?} ${OS_VERSION:-?}."; return 1; }
+    tmp="$(mktemp 2>/dev/null)" || { log_error "Не удалось создать временный файл для $AWG_COPR_REPO_FILE."; return 1; }
+    _install_temp_files+=("$tmp")
+    if ! printf '[%s]\nname=AmneziaWG (COPR %s, %s)\nbaseurl=%s/%s-$basearch/\ntype=rpm-md\nenabled=1\n# skip_if_unavailable - как у репозитория, который генерирует сам COPR: пропавший\n# COPR не должен ломать dnf update пользователя через месяц после установки. Именно\n# поэтому наличие пакетов проверяется сразу после записи файла (_rpm_repo_has).\nskip_if_unavailable=True\ngpgcheck=1\ngpgkey=%s/%s-$basearch/repodata/repomd.xml.key\nrepo_gpgcheck=0\nenabled_metadata=1\n' \
+        "$AWG_COPR_REPO_ID" "$AWG_COPR_PROJECT" "$chroot" \
+        "$AWG_COPR_BASE" "$chroot" "$AWG_COPR_BASE" "$chroot" > "$tmp"; then
+        log_error "Не удалось записать $AWG_COPR_REPO_FILE (временный файл $tmp)."
+        return 1
+    fi
+    if ! mv -f "$tmp" "$AWG_COPR_REPO_FILE"; then
+        log_error "Не удалось положить репозиторий на $AWG_COPR_REPO_FILE - нужны права root."
+        return 1
+    fi
+    chmod 0644 "$AWG_COPR_REPO_FILE" 2>/dev/null || true
+    log "Репозиторий COPR записан: $AWG_COPR_REPO_FILE ($chroot)."
+    return 0
+}
+
+# _rpm_copr_enable : штатный способ COPR - командой dnf copr enable. Он требует
+# пакетный плагин (dnf-plugins-core на dnf4, dnf5-plugins на dnf5), которого на
+# RHEL в базовых репозиториях нет, поэтому вызывающий сначала тянет EPEL. Отказ
+# здесь не фатален: остаётся запасной путь - .repo-файл.
+_rpm_copr_enable() {
+    local out rc
+    out=$(dnf -y copr enable "$AWG_COPR_PROJECT" 2>&1)
+    rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        log_debug "dnf copr enable вернул $rc: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+        return 1
+    fi
+    log "COPR $AWG_COPR_PROJECT подключен командой dnf copr enable."
+    return 0
+}
+
+# _rpm_repo_has : 0, если пакет лежит в НАШЕМ репозитории COPR. Опрос идёт с
+# --disablerepo='*': иначе пакет, найденный в EPEL или в base, засчитался бы за
+# COPR, и проверка наличия модуля ничего бы не проверяла.
+_rpm_repo_has() { # $1 - имя пакета
+    local out
+    out=$(dnf -q --disablerepo='*' --enablerepo="$AWG_COPR_REPO_ID" repoquery "$1" 2>/dev/null) || return 1
+    [[ -n "${out//[[:space:]]/}" ]]
+}
+
+# _rpm_epel : подключить EPEL на Enterprise Linux. Нужен ради qrencode и fail2ban:
+# в BaseOS, AppStream и CRB их нет (замер 2026-12-03 по CentOS Stream 9/10 и
+# AlmaLinux 9/10), а репозитория Extras на EL9/EL10 больше нет вовсе - repomd.xml
+# отдаёт 404. Отказ не фатален: без EPEL не хватает QR-кодов и fail2ban, сервер
+# поднимается и без них.
+_rpm_epel() {
+    [[ -n "${AWG_EL_MAJOR:-}" ]] || return 0
+    if rpm -q epel-release >/dev/null 2>&1; then
+        log_debug "EPEL уже подключён."
+        return 0
+    fi
+    local out rc url
+    out=$(dnf -y install epel-release 2>&1)
+    rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        # На RHEL epel-release лежит только в самом EPEL - берём release-пакет
+        # напрямую по адресу Fedora.
+        url="${AWG_EPEL_RPM_URL/\%s/$AWG_EL_MAJOR}"
+        log_debug "dnf install epel-release вернул $rc: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' '); пробуем $url"
+        out=$(dnf -y install "$url" 2>&1)
+        rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+            log_warn "EPEL не подключился: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+            log_warn "Без EPEL не поставятся qrencode (QR-коды) и fail2ban. Позже: sudo dnf install epel-release && sudo dnf install qrencode fail2ban"
+            return 1
+        fi
+    fi
+    if rpm -q epel-release >/dev/null 2>&1; then
+        log "EPEL подключён (EL$AWG_EL_MAJOR)."
+        return 0
+    fi
+    log_warn "dnf отработал успешно, но epel-release в rpm -q не появился - EPEL считаю неподключённым."
+    return 1
+}
+
+# _rpm_repo_setup : подготовить репозитории RPM-пути и ПРОВЕРИТЬ наличие пакетов.
+# Проверка обязательна: skip_if_unavailable=True (как у репозитория COPR) значит,
+# что пропавший COPR не уронит последующие команды dnf, и отсутствие пакетов
+# обнаружилось бы на середине шага 2 странным отказом зависимостей.
+_rpm_repo_setup() {
+    command -v dnf >/dev/null 2>&1 || die "На RPM-пути нужен dnf, а его не найдено. Проверьте PATH - dnf стоит в /usr/bin."
+    command -v rpm >/dev/null 2>&1 || die "На RPM-пути нужен rpm, а его не найдено. Проверьте PATH."
+    local chroot modpkg
+    chroot="$(_rpm_target)"
+    modpkg="$(_rpm_module_pkg)"
+    [[ -n "$chroot" ]] || die "Установщик не знает RPM-выпуск ${OS_ID:-?} ${OS_VERSION:-?}: неизвестно, из какого chroot COPR $AWG_COPR_PROJECT брать пакеты. Поддержаны Fedora 44, Fedora 45, CentOS Stream 9, CentOS Stream 10, AlmaLinux 9, AlmaLinux 10, Rocky Linux 9, Rocky Linux 10, RHEL 9 и RHEL 10."
+    _rpm_epel || :
+    case "${OS_ID:-}" in
+        fedora|centos)
+            # COPR для собственных chroot'ов рекомендует dnf copr enable - им и
+            # пользуемся; .repo-файл остаётся запасным путём без плагина.
+            if ! _rpm_copr_enable; then
+                log "Плагина copr нет (или COPR не ответил) - подключаю репозиторий файлом."
+                _rpm_repo_write "$chroot" || die "Не удалось записать $AWG_COPR_REPO_FILE - без репозитория COPR ставить нечего."
+            fi
+            ;;
+        *)
+            # AlmaLinux, Rocky и RHEL: для них COPR публикует готовый .repo-файл на
+            # chroot rhel-$releasever, и этот путь не зависит от EPEL.
+            _rpm_repo_write "$chroot" || die "Не удалось записать $AWG_COPR_REPO_FILE - без репозитория COPR ставить нечего."
+            ;;
+    esac
+    if ! _rpm_repo_has "$AWG_RPM_TOOLS"; then
+        die "Репозиторий COPR $AWG_COPR_PROJECT (chroot $chroot) не отдаёт пакет $AWG_RPM_TOOLS. Проверьте: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery $AWG_RPM_TOOLS. Если COPR жив, а пакета нет - выпуск ${OS_ID:-?} ${OS_VERSION:-?} в него не собирается (ожидался chroot $chroot); список chroot'ов: https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT. Затем запустите установщик снова."
+    fi
+    if ! _rpm_repo_has "$modpkg"; then
+        die "Репозиторий COPR $AWG_COPR_PROJECT (chroot $chroot) отдаёт $AWG_RPM_TOOLS, но не отдаёт $modpkg - пакет с модулем ядра. Без модуля сервер не поднимется ни на каком профиле. Проверьте: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery '$modpkg' и список chroot'ов на https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT."
+    fi
+    log "Репозиторий COPR проверен: $AWG_RPM_TOOLS и $modpkg доступны (chroot $chroot)."
+    return 0
+}
+
+# _rpm_foreign_pkgs : пакеты apt-пути, случайно оказавшиеся в RPM-системе. Оставлять
+# их нельзя: amneziawg-dkms несёт своё дерево исходников модуля с тем же именем
+# amneziawg, и рядом окажутся два модуля - из пакета COPR и из DKMS.
+_rpm_foreign_pkgs() {
+    local p found=""
+    for p in $AWG_RPM_FOREIGN_PKGS; do
+        if rpm -q "$p" >/dev/null 2>&1; then
+            found+="$p "
+        fi
+    done
+    printf '%s' "${found% }"
+    return 0
+}
+
+# _rpm_pkg_present : 0, если пакет установлен. Аналог _pkg_present для RPM: у dpkg и
+# rpm разные состояния, поэтому единая функция была бы обманом - dpkg различает
+# installed и half-configured, rpm -q отвечает только «установлен ли».
+_rpm_pkg_present() {
+    rpm -q "$1" >/dev/null 2>&1
+}
+
+# _rpm_install : dnf install с выводом в журнал. Возвращает код dnf.
+_rpm_install() {
+    local out rc _aout
+    [[ $# -gt 0 ]] || return 0
+    if _aout="$(mktemp 2>/dev/null)"; then
+        _install_temp_files+=("$_aout")
+    else
+        _aout=/dev/null
+    fi
+    out=$(LC_ALL=C dnf -y install "$@" 2>&1)
+    rc=$?
+    printf '%s\n' "$out"
+    if [[ "$rc" -ne 0 ]]; then
+        if [[ "$_aout" != /dev/null ]]; then
+            printf '%s\n' "$out" > "$_aout" 2>/dev/null || true
+            { echo "--- dnf install (код $rc), последние 40 строк вывода ---"; printf '%s\n' "$out" | tail -n 40; } >> "$LOG_FILE" 2>/dev/null || true
+        fi
+    fi
+    return "$rc"
+}
+
+# _rpm_install_packages : та же контрактная пара, что у install_packages: список
+# пакетов, die, если чего-то не удалось добиться. Уже установленные пропускаются -
+# dnf сам бы их пропустил, но лог установки остаётся читаемым.
+_rpm_install_packages() {
+    local -a to_install=()
+    local pkg
+    [[ $# -gt 0 ]] || return 0
+    log "Проверка пакетов: $*..."
+    for pkg in "$@"; do
+        _rpm_pkg_present "$pkg" || to_install+=("$pkg")
+    done
+    if [[ "${#to_install[@]}" -eq 0 ]]; then
+        log "Все пакеты уже установлены."
+        return 0
+    fi
+    log "Установка: ${to_install[*]}..."
+    if ! _rpm_install "${to_install[@]}"; then
+        die "Ошибка установки пакетов (dnf). Причина - в выводе выше и в $LOG_FILE."
+    fi
+    # Успешный dnf ещё не доказательство: пакет мог быть пропущен фильтром
+    # exclude или репозиторием с skip_if_unavailable.
+    for pkg in "${to_install[@]}"; do
+        _rpm_pkg_present "$pkg" || die "dnf отработал успешно, но пакета $pkg в rpm -q нет - установка считается неудавшейся. Проверьте: sudo dnf install $pkg"
+    done
+    log "Пакеты установлены."
+    return 0
+}
+
+# _rpm_install_tolerant : то же, но отказ не останавливает установку. Так ставятся
+# пакеты, без которых сервер работает: fail2ban и qrencode.
+_rpm_install_tolerant() {
+    local pkg out rc
+    [[ $# -gt 0 ]] || return 0
+    for pkg in "$@"; do
+        if _rpm_pkg_present "$pkg"; then
+            continue
+        fi
+        out=$(LC_ALL=C dnf -y install "$pkg" 2>&1)
+        rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+            log_warn "Пакет $pkg не поставился (dnf, код $rc): $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+            log_warn "Поставить позже: sudo dnf install $pkg"
+        else
+            log "Пакет $pkg установлен."
+        fi
+    done
+    return 0
+}
+
+# akmods собирает модуль фоном: после установки akmod-amneziawg сборку делает
+# служба systemd-akmod, и между «пакет установлен» и «модуль есть на диске»
+# проходит от нескольких секунд до пары минут на слабой VPS. Ждём столько секунд,
+# потом говорим правду - шаг 3 всё равно проверяет загруженный модуль.
+AWG_AKMOD_WAIT="${AWG_AKMOD_WAIT:-240}"
+
+# _rpm_module_ready : 0, если модуль amneziawg есть для указанного ядра (по
+# умолчанию работающего). modinfo -k спрашивает именно дерево этого ядра, поэтому
+# ответ «есть» означает, что weak-updates (EL) или akmods (Fedora) справились.
+# shellcheck disable=SC2120  # аргумент-ядро необязателен по замыслу; пока все вызовы полагаются на значение по умолчанию uname -r
+_rpm_module_ready() { # $1 - версия ядра, по умолчанию работающее
+    local krel="${1:-$(uname -r)}"
+    [[ -n "$krel" ]] || return 1
+    modinfo -k "$krel" amneziawg >/dev/null 2>&1
+}
+
+# _rpm_module_depmod : перестроить зависимости модулей. Постинстал kmod-amneziawg
+# сам вызывает depmod и обслуживает weak-updates, но после снятого ранее пакета
+# дерево weak-updates может остаться непомеченным - прогон дешёвый и безвредный.
+# shellcheck disable=SC2120  # аргумент-ядро необязателен по замыслу; пока все вызовы полагаются на значение по умолчанию uname -r
+_rpm_module_depmod() {
+    local krel="${1:-$(uname -r)}" rc
+    depmod -a "$krel" 2>/dev/null
+    rc=$?
+    [[ "$rc" -eq 0 ]] || log_debug "depmod -a $krel вернул $rc - модуль мог не появиться в weak-updates."
+    return 0
+}
+
+# _rpm_secureboot_state : enabled | disabled | unknown. Первый источник - mokutil,
+# он же говорит про MOK; без mokutil (минимальные образы EL) состояние считается
+# неизвестным, и это честно: «неизвестно» не равно «выключен».
+_rpm_secureboot_state() {
+    if command -v mokutil >/dev/null 2>&1; then
+        if mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot enabled'; then
+            printf 'enabled'
+            return 0
+        fi
+        if mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot disabled'; then
+            printf 'disabled'
+            return 0
+        fi
+    fi
+    printf 'unknown'
+    return 0
+}
+
+# _rpm_secureboot_note : что говорить, когда Secure Boot мешает модулю. COPR не
+# подписывает модули ключом, который входит в список shim, поэтому на EL модуль
+# при включённом Secure Boot не загрузится ничем. На Fedora akmods подписывает
+# сборку локальным ключом, и его надо записать в MOK.
+_rpm_secureboot_note() {
+    local state certs
+    state="$(_rpm_secureboot_state)"
+    [[ "$state" == "enabled" ]] || return 0
+    log_warn "Secure Boot включён: модуль amneziawg из COPR не подписан ключом из списка shim, и ядро его не пустит."
+    if [[ "${OS_ID:-}" == "fedora" ]]; then
+        certs=$(rpm -ql akmods 2>/dev/null | grep -E '\.crt$' | head -n 1)
+        log_warn "На Fedora akmods подписывает сборку собственным ключом - его нужно записать в MOK и подтвердить при перезагрузке."
+        log_warn "Команда: sudo mokutil --import ${certs:-/etc/pki/akmods/certs/akmods-<пользователь>.crt} (пароль MOK задаёте вы, он спрашивается при загрузке), затем sudo reboot и подтверждение в MOK Manager."
+    else
+        log_warn "На Enterprise Linux пакет kmod-amneziawg не подписан вовсе, и заглушить это нечем: либо выключите Secure Boot (sudo mokutil --disable-validation или настройка в Setup), либо оставайтесь с Secure Boot и ставьте сервер на Fedora, где модуль можно подписать локальным ключом."
+    fi
+    log_warn "Проверить состояние: sudo mokutil --sb-state; список загруженных модулей: sudo lsmod | grep amneziawg"
+    return 0
+}
+
+# _rpm_module_wait : дождаться модуля. На Fedora - пока akmods соберёт его под
+# текущее ядро; на EL сборщики не работают (модуль лежит в пакете и готов сразу),
+# поэтому здесь только depmod и одна проверка.
+_rpm_module_wait() {
+    if _rpm_module_ready; then
+        return 0
+    fi
+    if [[ "$(_rpm_module_pkg)" != "$AWG_RPM_MODULE_FEDORA" ]]; then
+        _rpm_module_depmod
+        if _rpm_module_ready; then
+            log_debug "Модуль появился после depmod - дерево weak-updates было не перестроено."
+            return 0
+        fi
+        log_warn "Пакет $(_rpm_module_pkg) стоит, а модуля amneziawg для ядра $(uname -r) в modinfo нет."
+        log_warn "Так бывает, когда ядро обновилось, а пакет kmod-amneziawg ещё не пересобрали под новый ABI: обновите пакет (sudo dnf upgrade) и перезагрузитесь."
+        _rpm_secureboot_note
+        return 1
+    fi
+    log "Fedora собирает модуль из $AWG_RPM_MODULE_FEDORA в фоне (akmods) - жду до $AWG_AKMOD_WAIT с..."
+    local waited=0 step=10
+    while (( waited < AWG_AKMOD_WAIT )); do
+        sleep "$step"
+        waited=$((waited + step))
+        if _rpm_module_ready; then
+            log "Модуль amneziawg появился для $(uname -r) (akmods, ${waited} с)."
+            return 0
+        fi
+        # Сборка не случится никогда, если akmods падает на подписи: ждать смысла
+        # нет, а причина известна заранее.
+        if ! systemctl is-active --quiet systemd-akmod 2>/dev/null; then
+            if command -v mokutil >/dev/null 2>&1 && [[ "$(_rpm_secureboot_state)" == "enabled" ]]; then
+                log_warn "Модуль не собрался, а Secure Boot включён - ждать нечего."
+                _rpm_secureboot_note
+                return 1
+            fi
+        fi
+    done
+    log_warn "Akmods не собрал модуль amneziawg за $AWG_AKMOD_WAIT с (ядро $(uname -r))."
+    log_warn "Смотрите: systemctl status systemd-akmod, ls /lib/modules/$(uname -r)/extra и sudo dnf install akmod-amneziawg (пересборка запускается вместе с пакетом)."
+    _rpm_secureboot_note
+    return 1
+}
+
+# _awg_module_probe_hint : что посоветовать посмотреть, когда модуль не принял
+# набор параметров 2.0. apt-путь живёт DKMS, RPM-путь - пакетами: совет «dkms
+# status» на Fedora уводит в никуда, команды dkms там нет вовсе.
+_awg_module_probe_hint() {
+    if _rpm_on; then
+        printf 'rpm -q %s; modinfo -k %s amneziawg' "$(_rpm_module_pkg)" "$(uname -r)"
+    else
+        printf 'dkms status amneziawg'
+    fi
+}
+
+# _rpm_repair_module : RPM-ветка --repair-module. Чинить здесь можно ровно три
+# вещи: дерево модулей (depmod), отсутствие пакета (reinstall, он и запускает
+# пересборку akmods) и подпись (Secure Boot). Ничего из этого не трогает ключи,
+# профили клиентов и настройки - за это отвечает обычный прогон установщика.
+_rpm_repair_module() {
+    local modpkg
+    modpkg="$(_rpm_module_pkg)"
+    if ! _rpm_pkg_present "$AWG_RPM_TOOLS"; then
+        log_error "Пакет $AWG_RPM_TOOLS не установлен - восстанавливать нечего. Установка: sudo bash $0"
+        return 1
+    fi
+    if ! _rpm_pkg_present "$modpkg"; then
+        log_error "Пакет с модулем ($modpkg) не установлен: apt-путь сюда не ведёт, а без пакета модуля на RPM нет."
+        log_error "Поставить: sudo dnf install $modpkg (репозиторий COPR создаст сам установщик)."
+        return 1
+    fi
+    if _rpm_module_ready; then
+        log "Модуль amneziawg для ядра $(uname -r) на месте: $(modinfo -F filename amneziawg 2>/dev/null)."
+        # Файл есть, а modprobe всё равно отказывает - тогда причина не в дереве.
+        if ! modprobe amneziawg 2>/dev/null; then
+            log_warn "Модуль найден, но modprobe amneziawg отказывает - смотрите dmesg | tail; чаще всего это подпись (Secure Boot) или несоответствие ABI."
+            _rpm_secureboot_note
+            return 1
+        fi
+        log "Модуль загружен."
+        return 0
+    fi
+    log "Модуля amneziawg для ядра $(uname -r) нет - перестраиваю дерево модулей..."
+    _rpm_module_depmod
+    if _rpm_module_ready; then
+        log "Готово: после depmod модуль появился для $(uname -r)."
+        modprobe amneziawg 2>/dev/null && log "Модуль загружен." \
+            || log_warn "Модуль найден, но modprobe отказывает - смотрите dmesg | tail."
+        return 0
+    fi
+    if [[ "$modpkg" == "$AWG_RPM_MODULE_FEDORA" ]]; then
+        log "Akmods модуль не пересобрался - переустанавливаю пакет, это запускает сборку заново..."
+        if ! dnf -y reinstall "$modpkg"; then
+            log_error "dnf reinstall $modpkg не отработал - выполните вручную: sudo dnf reinstall $modpkg"
+            return 1
+        fi
+        if _rpm_module_wait; then
+            log "Модуль собран и готов."
+            return 0
+        fi
+    else
+        log_warn "Пакет $modpkg стоит, но модуля для $(uname -r) в weak-updates нет."
+        log_warn "Так бывает, когда ядро обновилось, а пакет модуля ещё не пересобран под этот ABI. Обновите: sudo dnf upgrade -y, затем sudo depmod -a && sudo reboot"
+        _rpm_secureboot_note
+        return 1
+    fi
+    log_error "Модуль так и не появился. Подробности: systemctl status systemd-akmod, ls /lib/modules/$(uname -r)/extra, dnf list installed '$AWG_RPM_MODULE_FEDORA' '*kmod-amneziawg*'"
+    return 1
+}
+
+# _rpm_module_info : строка о модуле для check/diagnose - какие пакеты амнезиаги
+# стоят и какая версия модуля у текущего ядра. Версия модуля на RPM важнее версии
+# утилит: профиль 3.1 определяет именно модуль.
+_rpm_module_info() {
+    local pkgs mod
+    pkgs=$(rpm -qa 'amneziawg*' 2>/dev/null | sort | tr '\n' ' ')
+    mod=$(modinfo -F version amneziawg 2>/dev/null | head -n 1)
+    printf '%s' "packages: ${pkgs% }; module version: ${mod:-не читается}"
+    return 0
+}
+
+# Зона firewalld для awg0. UFW-путь решает маршрутизацию парой правил
+# «route allow in on awg0 out on <wan>» плюс SNAT в конфиге туннеля; у firewalld
+# такой точечной пары нет, там маршрутизация - это target зоны, из которой пакеты
+# выходят: ACCEPT плюс masquerade. Отдельная зона нужна ещё и потому, что в
+# default-зону чужого сервера лезть нельзя - там живёт ssh пользователя.
+AWG_FW_ZONE="amneziawg"
+# Куда записывается, что именно установщик открыл в firewalld: uninstall и manage
+# снимают эти правила, а не угадывают их.
+AWG_FW_STATE_FILE="$AWG_DIR/firewalld-state"
+
+# _firewalld_zone_of : зона интерфейса; если интерфейс ни к одной зоне не привязан
+# (вывод «no zone») или firewall-cmd не ответил - зона по умолчанию; если и она не
+# читается - public, зона vanilla-систем.
+_firewalld_zone_of() { # $1 - интерфейс
+    local iface="${1:-}" z=""
+    if [[ -n "$iface" ]]; then
+        z=$(firewall-cmd --get-zone-of-interface="$iface" 2>/dev/null | sed -n 's/^zone: //p')
+    fi
+    [[ -n "$z" ]] || z=$(firewall-cmd --get-default-zone 2>/dev/null | tr -d '[:space:]')
+    printf '%s' "${z:-public}"
+}
+
+# _firewalld_bind : привязать интерфейс к зоне. --add-interface отказывает, если
+# интерфейс уже стоит в другой зоне, поэтому для существующего берётся
+# --change-interface. Для ещё не созданного awg0 работает именно permanent:
+# firewalld сам положит интерфейс в зону, когда тот появится.
+_firewalld_bind() { # $1 - зона, $2 - интерфейс
+    local zone="$1" iface="$2"
+    if ip link show "$iface" >/dev/null 2>&1; then
+        firewall-cmd --permanent --zone="$zone" --change-interface="$iface" >/dev/null 2>&1 \
+            || firewall-cmd --permanent --zone="$zone" --add-interface="$iface" >/dev/null 2>&1
+    else
+        firewall-cmd --permanent --zone="$zone" --add-interface="$iface" >/dev/null 2>&1
+    fi
+}
+
+# setup_firewalld : RPM-аналог setup_improved_firewall. Постулат другой, чем у UFW:
+# firewalld на RPM-системах обычно уже работает, и его политика («публичная зона,
+# ssh разрешён») сама по себе безопасна, поэтому установщик НЕ ужесточает
+# default deny globally - он добавляет свой порт и свою зону. Ужесточение,
+# скопированное с UFW-пути, отрезало бы доступ к серверу там, где ssh сидит на
+# непривычном порту или в непривычной зоне.
+setup_firewalld() {
+    log "Настройка firewalld..."
+    command -v firewall-cmd >/dev/null 2>&1 || install_packages firewalld
+    command -v firewall-cmd >/dev/null 2>&1 || die "firewalld не поставился. Без фаервола установщик сервер не оставляет: поставьте firewalld сами и повторите шаг."
+    if ! systemctl is-active --quiet firewalld; then
+        log "firewalld не запущен - включаю (иначе правила --permanent лягут в конфиг и молча не применятся)."
+        if ! systemctl enable --now firewalld; then
+            die "Не удалось запустить firewalld. Проверьте: systemctl status firewalld. Установка остановлена: правила без работающего фаервола - иллюзия."
+        fi
+    fi
+
+    local main_nic wan_zone errs=0 ssh_ports _sp
+    main_nic=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')
+    if [[ -z "$main_nic" ]]; then
+        log_warn "Не удалось определить внешний интерфейс - правила firewalld пишутся в зону по умолчанию."
+    fi
+    wan_zone="$(_firewalld_zone_of "$main_nic")"
+    log "Зона внешнего интерфейса ${main_nic:-?}: $wan_zone"
+
+    # Отказ разбора --ssh-port - до любых изменений правил (как в UFW-ветке).
+    ssh_ports=$(detect_ssh_ports) || die "Некорректный --ssh-port: '${CLI_SSH_PORT}'. Настройка firewalld остановлена, правила не менялись."
+    log "SSH-порт(ы) для правил firewalld: $ssh_ports"
+
+    # Смена порта при переустановке: старое правило снимается до добавления нового,
+    # иначе старый UDP-порт остаётся открытым навсегда (Issue #175 на UFW-пути).
+    if [[ -n "${PREV_AWG_PORT:-}" && "$PREV_AWG_PORT" =~ ^[0-9]+$ \
+          && "$PREV_AWG_PORT" != "$AWG_PORT" ]]; then
+        if firewall-cmd --permanent --zone="$wan_zone" --query-port="$PREV_AWG_PORT/udp" >/dev/null 2>&1; then
+            if firewall-cmd --permanent --zone="$wan_zone" --remove-port="$PREV_AWG_PORT/udp" >/dev/null 2>&1; then
+                log "firewalld: правило старого порта ${PREV_AWG_PORT}/udp снято (порт изменён на ${AWG_PORT})."
+                sed -i '/^export PREV_AWG_PORT=/d' "$CONFIG_FILE" 2>/dev/null \
+                    || log_warn "Не удалось убрать PREV_AWG_PORT из $CONFIG_FILE."
+                PREV_AWG_PORT=""
+            else
+                log_warn "firewalld: не удалось снять правило старого порта ${PREV_AWG_PORT}/udp - снимите вручную: sudo firewall-cmd --permanent --zone=$wan_zone --remove-port=$PREV_AWG_PORT/udp && sudo firewall-cmd --reload"
+            fi
+        fi
+    fi
+
+    # SSH: на EL служба ssh обычно уже разрешена в зоне, но на минимальных образах
+    # её нет, и тогда добавляется порт - иначе после reload доступ отрезается.
+    for _sp in $ssh_ports; do
+        if firewall-cmd --permanent --zone="$wan_zone" --query-service=ssh >/dev/null 2>&1; then
+            log_debug "firewalld: служба ssh уже разрешена в зоне $wan_zone."
+            break
+        fi
+        if firewall-cmd --permanent --zone="$wan_zone" --add-port="$_sp/tcp" >/dev/null 2>&1; then
+            log "firewalld: SSH-порт $_sp/tcp разрешён в зоне $wan_zone."
+        else
+            log_warn "firewalld: не удалось разрешить SSH-порт $_sp/tcp в зоне $wan_zone."
+            errs=1
+        fi
+    done
+
+    # Порт AmneziaWG.
+    if firewall-cmd --permanent --zone="$wan_zone" --add-port="$AWG_PORT/udp" >/dev/null 2>&1; then
+        log "firewalld: порт $AWG_PORT/udp разрешён в зоне $wan_zone."
+    else
+        log_warn "firewalld: не удалось разрешить порт $AWG_PORT/udp в зоне $wan_zone."
+        errs=1
+    fi
+
+    # Зона туннеля: FORWARD из неё разрешён, masquerade включён.
+    if ! firewall-cmd --permanent --get-zones 2>/dev/null | tr ' ' '\n' | grep -qx "$AWG_FW_ZONE"; then
+        if firewall-cmd --permanent --new-zone="$AWG_FW_ZONE" >/dev/null 2>&1; then
+            log "firewalld: создана зона $AWG_FW_ZONE."
+        else
+            log_warn "firewalld: не удалось создать зону $AWG_FW_ZONE - маршрутизация трафика туннеля может не работать."
+            errs=1
+        fi
+    fi
+    firewall-cmd --permanent --zone="$AWG_FW_ZONE" --set-target=ACCEPT >/dev/null 2>&1 \
+        || { log_warn "firewalld: не удалось выставить target=ACCEPT в зоне $AWG_FW_ZONE."; errs=1; }
+    firewall-cmd --permanent --zone="$AWG_FW_ZONE" --add-masquerade >/dev/null 2>&1 \
+        || { log_warn "firewalld: не удалось включить masquerade в зоне $AWG_FW_ZONE."; errs=1; }
+    _firewalld_bind "$AWG_FW_ZONE" awg0 \
+        || log_warn "firewalld: не удалось привязать awg0 к зоне $AWG_FW_ZONE - правило применится, когда интерфейс появится."
+
+    firewall-cmd --reload >/dev/null 2>&1 \
+        || { log_warn "firewalld: reload не отработал - правила лежат в конфиге, применятся после sudo firewall-cmd --reload."; errs=1; }
+
+    # Что снимет uninstall. Формат - ключ=значение, читают uninstall и manage.
+    if ! printf 'zone=%s\ntunnel_zone=%s\nport=%s\nssh_ports=%s\n' \
+        "$wan_zone" "$AWG_FW_ZONE" "$AWG_PORT" "${ssh_ports:-}" > "$AWG_FW_STATE_FILE" 2>/dev/null; then
+        log_warn "Не удалось записать $AWG_FW_STATE_FILE - при удалении правила firewalld придётся снимать руками."
+    fi
+
+    if [[ "$errs" -ne 0 ]]; then
+        log_warn "firewalld настроен не целиком: часть правил не применилась (см. строки выше)."
+        log_warn "Проверьте: sudo firewall-cmd --state; sudo firewall-cmd --list-all --zone=$wan_zone; sudo firewall-cmd --list-all --zone=$AWG_FW_ZONE"
+    fi
+    log "firewalld, зона $wan_zone: $(firewall-cmd --list-all --zone="$wan_zone" 2>&1 | tr '\n' ';' | cut -c1-400)"
+    return "$errs"
+}
+
+# _firewalld_teardown : снять то, что установщик сам добавил (порт, зона,
+# привязка awg0). Чужие правила не трогаются: источник истины - файл, записанный
+# setup_firewalld, а не догадка по текущему состоянию.
+_firewalld_teardown() {
+    local zone="" tunnel_zone="$AWG_FW_ZONE" port="" key val
+    [[ -f "$AWG_FW_STATE_FILE" ]] || return 0
+    while IFS='=' read -r key val; do
+        case "$key" in
+            zone) zone="$val" ;;
+            tunnel_zone) tunnel_zone="$val" ;;
+            port) port="$val" ;;
+        esac
+    done < "$AWG_FW_STATE_FILE"
+    [[ -n "$zone" ]] || zone="$(_firewalld_zone_of "")"
+    if [[ -n "$port" ]] && firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        if firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" >/dev/null 2>&1; then
+            log "firewalld: порт $port/udp снят из зоны $zone."
+        else
+            log_warn "firewalld: не удалось снять порт $port/udp - снимите: sudo firewall-cmd --permanent --zone=$zone --remove-port=$port/udp"
+        fi
+    fi
+    if [[ -n "$tunnel_zone" ]] && firewall-cmd --permanent --get-zones 2>/dev/null | tr ' ' '\n' | grep -qx "$tunnel_zone"; then
+        if firewall-cmd --permanent --delete-zone="$tunnel_zone" >/dev/null 2>&1; then
+            log "firewalld: зона $tunnel_zone удалена."
+        else
+            log_warn "firewalld: не удалось удалить зону $tunnel_zone - удалите: sudo firewall-cmd --permanent --delete-zone=$tunnel_zone"
+        fi
+    fi
+    firewall-cmd --reload >/dev/null 2>&1 || log_warn "firewalld: reload не отработал - примените вручную: sudo firewall-cmd --reload"
+    rm -f "$AWG_FW_STATE_FILE" 2>/dev/null || true
+    return 0
+}
+
+# _rpm_copr_repo_files : все .repo-файлы нашего COPR. Их бывает два вида: наш,
+# записанный _rpm_repo_write, и тот, что создаёт `dnf copr enable` - он пишет файл
+# с именем вида _copr:copr.fedorainfracloud.org:tigro:amneziawg.repo. Uninstall
+# снимает оба: остаться мог любой, в зависимости от того, был ли плагин copr.
+_rpm_copr_repo_files() {
+    local f
+    for f in "$AWG_COPR_REPO_FILE" /etc/yum.repos.d/_copr:*:${AWG_COPR_PROJECT#*/}.repo; do
+        # if, а не `[[ ... ]] && printf`: под set -e неудачная условная пара внутри
+        # цикла прервала бы функцию на первом же неподходящем файле.
+        if [[ -e "$f" ]]; then
+            printf '%s\n' "$f"
+        fi
+    done
+    return 0
+}
+
+# _rpm_uninstall_packages : RPM-ветка удаления пакетов. Arg $1: saved_no_tweaks -
+# как и на apt-пути, при --no-tweaks чужая инфраструктура (fail2ban) не трогается.
+# Пакет, стоявший до установщика, не снимается никогда - то же правило маркера,
+# что на apt-пути. qrencode снимается всегда: он ставился только нами, маркера ему
+# не заводили ни на одном из путей, и вводить его сейчас означало бы расходиться со
+# старыми установками.
+_rpm_uninstall_packages() {
+    local no_tweaks="${1:-0}"
+    local -a pkgs=("$AWG_RPM_TOOLS" "$AWG_RPM_MODULE_FEDORA" "$AWG_RPM_MODULE_EL" qrencode)
+    local pkg
+    if [[ "$no_tweaks" -eq 0 && -f "$AWG_DIR/.fail2ban_installed_by_installer" ]]; then
+        pkgs+=(fail2ban)
+    elif [[ "$no_tweaks" -eq 0 ]]; then
+        log "fail2ban оставлен установленным (стоял до установщика или старая версия инсталлятора)."
+    fi
+    # dnf remove по имени которого нет - отказ («No packages marked for removal»),
+    # поэтому фильтруем по факту установки.
+    local -a present=()
+    for pkg in "${pkgs[@]}"; do
+        if _rpm_pkg_present "$pkg"; then
+            present+=("$pkg")
+        fi
+    done
+    if [[ "${#present[@]}" -eq 0 ]]; then
+        log "Пакетов AmneziaWG в rpm -q нет - удалять нечего."
+    elif ! dnf -y remove "${present[@]}"; then
+        log_warn "dnf remove не отработал - удалите вручную: sudo dnf remove ${present[*]}"
+    else
+        log "Сняты пакеты: ${present[*]}"
+    fi
+    # Модуль мог остаться в weak-updates от прежнего ядра: пакет его снимает, а
+    # симлинки дерева перестраивает depmod.
+    command -v depmod >/dev/null 2>&1 && depmod -a >/dev/null 2>&1 || true
+    local rf removed=0
+    while IFS= read -r rf; do
+        [[ -n "$rf" ]] || continue
+        if rm -f "$rf" 2>/dev/null; then
+            log "Удалён файл репозитория: $rf"
+            removed=1
+        else
+            log_warn "Не удалось удалить $rf - удалите вручную: sudo rm -f $rf"
+        fi
+    done < <(_rpm_copr_repo_files)
+    [[ "$removed" -eq 1 ]] || log_debug "Файлов репозитория COPR не найдено - возможно, их удалил прошлый прогон."
+    return 0
+}
+
+
+
+
+
+
+
 
 configure_ipv6() {
     if [[ "$CLI_DISABLE_IPV6" != "default" ]]; then
@@ -5111,7 +6007,15 @@ secure_files() {
 setup_fail2ban() {
     log "Настройка Fail2Ban..."
     if ! command -v fail2ban-client &>/dev/null; then
-        install_packages fail2ban
+        # RPM: fail2ban в EL лежит в EPEL, и без него установка не обязана падать -
+        # ниже уже есть ветка «Fail2ban не установлен, пропускаем», но до неё не
+        # дойти, если install_packages умер по die. apt-путь остаётся строгим: там
+        # пакет есть в основном репозитории, и отказ значит настоящую поломку apt.
+        if _rpm_on; then
+            _rpm_install_tolerant fail2ban
+        else
+            install_packages fail2ban
+        fi
         # Маркер: пакет fail2ban доустановлен нашим установщиком (а не стоял
         # до него). step_uninstall выполняет purge fail2ban только при наличии
         # маркера, чтобы не снести SSH-защиту, настроенную пользователем заранее
@@ -5129,7 +6033,14 @@ setup_fail2ban() {
     # banaction=ufw действует только при активном UFW: если на шаге 4
     # пользователь отказался включать UFW, баны добавляются в неактивный
     # набор правил и фактически не работают (fail2ban при этом "зелёный").
-    if ufw status 2>/dev/null | grep -q inactive; then
+    if _rpm_on; then
+        # На RPM UFW нет вовсе, а banaction=ufw в jail-файле означал бы мёртвый
+        # jail: fail2ban поднимет сервис, но банить перестанет, и «зелёный»
+        # fail2ban это не выдаст. banaction выбирается по факту имеющихся action-файлов.
+        if ! systemctl is-active --quiet firewalld; then
+            log_warn "firewalld не активен: баны fail2ban не действуют, пока он выключен. Включить: sudo systemctl enable --now firewalld"
+        fi
+    elif ufw status 2>/dev/null | grep -q inactive; then
         log_warn "UFW не активен: fail2ban-баны (banaction=ufw) не действуют, пока UFW выключен. Включить: sudo ufw enable"
     fi
 
@@ -5142,6 +6053,34 @@ setup_fail2ban() {
 
     # Backend: systemd для Debian и Ubuntu (нет rsyslog)
     local f2b_backend="systemd"
+    # Ban action: на RPM - firewalld, и только тот, чей action-файл действительно
+    # лежит в пакете. Файлы ищутся в /usr/share (там они у fedora/rhel-сборки) и в
+    # /etc (их мог положить админ). firewallcmd-ipset требует бинарь ipset, поэтому
+    # первым идёт firewallcmd-new: он работает на одном firewall-cmd.
+    local f2b_banaction="ufw"
+    if _rpm_on; then
+        f2b_banaction=""
+        local _ad
+        for _ad in firewallcmd-new firewallcmd-ipset; do
+            if [[ -f "/usr/share/fail2ban/action.d/$_ad.conf" || -f "/etc/fail2ban/action.d/$_ad.conf" ]]; then
+                f2b_banaction="$_ad"
+                break
+            fi
+        done
+        if [[ -z "$f2b_banaction" ]]; then
+            # Ни одного firewalld-действия нет - строку banaction лучше не писать
+            # вовсе: без неё fail2ban возьмёт banaction из своего jail.conf, а
+            # несуществующее имя action ломает загрузку всего jail-файла.
+            log_warn "Не найден ни один action-файл firewalld (/usr/share/fail2ban/action.d) - banaction не указывается, fail2ban возьмёт действие по умолчанию."
+        fi
+    fi
+
+    # Пустая строка вместо banaction допустима: fail2ban возьмёт banaction из
+    # своего jail.conf. Несуществующее имя action, наоборот, ломает загрузку файла.
+    local f2b_banline=""
+    if [[ -n "$f2b_banaction" ]]; then
+        f2b_banline="banaction = ${f2b_banaction}"
+    fi
 
     cat > /etc/fail2ban/jail.d/amneziawg.conf << JAILEOF || { log_warn "Ошибка записи jail.d/amneziawg.conf"; return 1; }
 # AmneziaWG — SSH protection (managed by amneziawg-installer)
@@ -5151,7 +6090,7 @@ backend = ${f2b_backend}
 maxretry = 5
 findtime = 10m
 bantime  = 1h
-banaction = ufw
+${f2b_banline}
 JAILEOF
 
     systemctl restart fail2ban
@@ -5159,7 +6098,14 @@ JAILEOF
     sleep 1
 
     if systemctl is-active --quiet fail2ban; then
-        log "Fail2Ban настроен и перезапущен."
+        # Сервис «активен» не значит, что работает jail: при битом banaction или
+        # отсутствующем фильтре fail2ban поднимает сервер, а sshd-jail не грузит
+        # вовсе - и «зелёный» fail2ban этого не выдаст.
+        if fail2ban-client status sshd >/dev/null 2>&1; then
+            log "Fail2Ban настроен и перезапущен."
+        else
+            log_warn "fail2ban работает, но jail sshd не запущен: SSH не защищается. Смотрите: sudo fail2ban-client status; sudo grep -i fail2ban /var/log/fail2ban.log /var/log/messages 2>/dev/null | tail -20"
+        fi
     else
         log_warn "Ошибка перезапуска fail2ban"
     fi
@@ -5448,6 +6394,18 @@ create_diagnostic_report() {
         echo ""
         echo "--- Firewall Status ---"
         if command -v ufw &>/dev/null; then ufw status verbose; else echo "UFW N/A"; fi
+        # firewalld - фаервол RPM-пути: без его состояния отчёт с Fedora или EL
+        # показывает «UFW N/A» и молчит о том, что реально фильтрует трафик.
+        if command -v firewall-cmd &>/dev/null; then
+            echo "firewalld state: $(firewall-cmd --state 2>&1 | head -1)"
+            echo "firewalld default zone: $(firewall-cmd --get-default-zone 2>&1 | head -1)"
+            firewall-cmd --list-all 2>&1 | sed 's/^/  /'
+            if _rpm_on; then
+                echo "firewalld zone ${AWG_FW_ZONE}: $(firewall-cmd --list-all --zone="$AWG_FW_ZONE" 2>&1 | tr '\n' ';' | cut -c1-400)"
+            fi
+        else
+            echo "firewalld N/A"
+        fi
         echo ""
         echo "--- Routing Table ---"
         ip route 2>/dev/null
@@ -5534,7 +6492,35 @@ create_diagnostic_report() {
         grep "^#_Name = " "$SERVER_CONF_FILE" 2>/dev/null | sed 's/^#_Name = //' || echo "N/A"
         echo ""
         echo "--- DKMS Status ---"
-        dkms status 2>/dev/null || echo "N/A"
+        if _rpm_on; then
+            # DKMS на RPM-пути нет: модуль принадлежит пакету. Спрашивается то, что
+            # на этом пути отвечает за «модуль есть под моё ядро»: пакеты,
+            # weak-updates/akmods и Secure Boot.
+            echo "N/A (RPM-путь: модуль приходит пакетом, DKMS не используется)"
+            echo "--- RPM packages (rpm -qa 'amneziawg*') ---"
+            rpm -qa 'amneziawg*' 2>/dev/null | sort || echo "N/A"
+            rpm -q "$(_rpm_module_pkg)" 2>&1 || true
+            rpm -q akmods kmod akmod 2>&1 | grep -v 'not installed' || true
+            echo ""
+            echo "--- RPM module for running kernel ---"
+            if modinfo -k "$(uname -r)" amneziawg >/dev/null 2>&1; then
+                modinfo -k "$(uname -r)" amneziawg 2>/dev/null | grep -E '^(filename|version|vermagic|srcversion)' | sed 's/^/  /'
+            else
+                echo "НЕТ модуля amneziawg для ядра $(uname -r)"
+            fi
+            echo "weak-updates: $(ls -d "/lib/modules/$(uname -r)/weak-updates"/*amneziawg* 2>/dev/null | tr '\n' ' ' || true)"
+            echo "akmod rebuild service: $(systemctl is-active systemd-akmod 2>/dev/null || echo 'N/A')"
+            echo "Secure Boot: $(_rpm_secureboot_state)"
+            echo ""
+            echo "--- COPR repository ---"
+            local _rf
+            for _rf in $(_rpm_copr_repo_files); do
+                echo "  $_rf:"; sed 's/^/    /' "$_rf" 2>/dev/null
+            done
+            echo "packages in COPR: $(dnf -q --disablerepo='*' --enablerepo="$AWG_COPR_REPO_ID" repoquery 'amneziawg*' 2>/dev/null | sort | tr '\n' ' ' || echo 'опрос не удался')"
+        else
+            dkms status 2>/dev/null || echo "N/A"
+        fi
         echo ""
         # Модуль по каждому загрузочному ядру, исходник, пакеты. Старый
         # помощник ответит «unknown mode» - это тоже ответ на вопрос поддержки.
@@ -5719,6 +6705,13 @@ step_uninstall() {
         /usr/local/sbin/.amneziawg-ipopts-guard.new 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
     if [[ "$saved_no_tweaks" -eq 0 ]]; then
+        if _rpm_on; then
+            # Снятие наших правил firewalld - по файлу, записанному setup_firewalld.
+            # Блок UFW ниже на RPM не исполняется и так (ufw там нет), но полагаться
+            # на «его просто нет в системе» нельзя: ufw может стоять как прокладка.
+            log "Снятие правил firewalld для AmneziaWG..."
+            _firewalld_teardown
+        else
         log "Очистка правил UFW для AmneziaWG..."
         if command -v ufw &>/dev/null; then
             local _uport _uports
@@ -5751,6 +6744,7 @@ step_uninstall() {
                 log "UFW оставлен активным (использовался до установки или старая версия инсталлятора)."
             fi
         fi
+        fi
         log "Снятие блокировок Fail2Ban..."
         if command -v fail2ban-client &>/dev/null; then
             fail2ban-client unban --all 2>/dev/null || true
@@ -5760,6 +6754,11 @@ step_uninstall() {
         log "Пропуск UFW/Fail2Ban (установка с --no-tweaks)."
     fi
     log "Удаление пакетов..."
+    # RPM-ветка: пакетов два (утилиты и модуль), репозиторий COPR, правила
+    # firewalld. Ни hold, ни DKMS, ни PPA-файлов здесь нет - их RPM-путь не создавал.
+    if _rpm_on; then
+        _rpm_uninstall_packages "$saved_no_tweaks"
+    else
     # Снять hold с PPA-пакетов (ставился на пиновом пути H0) ДО удаления PPA:
     # `apt-mark unhold` требует installed- или candidate-версию, а после удаления
     # PPA (ниже) кандидат исчезает и apt-mark падает 'Can't select ... version',
@@ -5822,6 +6821,7 @@ step_uninstall() {
         /etc/apt/sources.list.d/amnezia-ubuntu-ppa-*.sources \
         /etc/apt/keyrings/amnezia-ppa.gpg \
         /etc/apt/apt.conf.d/99-amneziawg-lock-timeout 2>/dev/null
+    fi
     rm -rf /etc/amnezia \
         /etc/modules-load.d/amneziawg.conf \
         /etc/sysctl.d/99-amneziawg-security.conf \
@@ -5841,6 +6841,11 @@ step_uninstall() {
             systemctl restart fail2ban 2>/dev/null || log_warn "Не удалось перезапустить fail2ban после удаления нашего jail."
         fi
     fi
+    if _rpm_on; then
+        # DKMS на RPM-пути не было: модуль принадлежит пакету и ушёл вместе с ним
+        # (_rpm_uninstall_packages выше), а weak-updates-симлинки перестирает depmod.
+        log "Удаление DKMS: пропуск (RPM-путь не использовал DKMS)."
+    else
     log "Удаление DKMS..."
     # Корректно снять DKMS-регистрацию (для всех версий amneziawg/*) и убрать
     # исходник в /usr/src, а не только состояние в /var/lib/dkms. Hold с PPA-
@@ -5858,6 +6863,7 @@ step_uninstall() {
     # Подчистить возможно оставшийся собранный .ko (если dkms remove не отработал) + depmod.
     find /lib/modules -name 'amneziawg.ko*' -path '*/updates/dkms/*' -delete 2>/dev/null || true
     command -v depmod >/dev/null 2>&1 && depmod -a >/dev/null 2>&1 || true
+    fi
     log "Восстановление sysctl..."
     # Только точные строки, которые писали legacy-версии нашего инсталлятора
     # (=1 для all/default/lo). Раньше удалялась ЛЮБАЯ строка с disable_ipv6 -
@@ -5986,6 +6992,13 @@ repair_module_cmd() {
     local -a reg=()
     if [[ "$(id -u)" -ne 0 ]]; then log_error "Запустите от root: sudo bash $0 --repair-module"; exit 1; fi
     log "### Восстановление модуля ядра AmneziaWG (--repair-module) ###"
+    # RPM-путь: всё, что проверяется ниже - про DKMS-регистрацию, hold и исходник
+    # в /usr/src. Ничего этого здесь нет: модуль принадлежит пакету, и «починить»
+    # его значит перестроить дерево модулей, а не пересобрать исходник.
+    if _rpm_on; then
+        _rpm_repair_module
+        exit $?
+    fi
     # Каждый запрос допуска закрывается при сбое: «не смог спросить» - отказ.
     local _q _e _prc=0
     _awg_kmod_prebuilt_present || _prc=$?
@@ -6723,6 +7736,14 @@ step1_update_and_optimize() {
     update_state 1
     log "### ШАГ 1: Обновление, очистка и оптимизация системы ###"
 
+    # RPM-ветка: apt-lock, cleanup_system, dpkg-разблокировка, apt-mark manual и
+    # apt upgrade к RPM не относятся, у dnf своя механика (step1_update_rpm).
+    if _rpm_on; then
+        step1_update_rpm
+        step1_finalize "" rpm
+        return 0
+    fi
+
     # Устойчивость к dpkg-lock на первой загрузке сервера: unattended-upgrades
     # и apt-daily нередко держат блокировку несколько минут (issue #150 - тогда
     # apt full-upgrade падал сразу). DPkg::Lock::Timeout заставляет apt дождаться
@@ -6836,6 +7857,19 @@ step1_update_and_optimize() {
     log "Система обновлена."
 
 
+    step1_finalize "$critical_before"
+}
+
+# step1_finalize : общая концовка шага 1 для обоих путей: рабочие утилиты,
+# оптимизация, sysctl и - в конце - перезагрузка.
+# Arg $1: снимок критичных для загрузки пакетов (пусто на RPM).
+# Arg $2: rpm - пропускает проверку снимка. На RPM она не применяется: dpkg-снимка
+# нет, а предупреждение «проверьте dpkg-query -W udev» на Fedora было бы ложью.
+# dnf upgrade к тому же пакеты не удаляет - риск, ради которого проверка и сделана,
+# apt-специфичен (Issue #223).
+step1_finalize() {
+    local critical_before="${1:-}" skip="${2:-}"
+
     install_packages curl wget gpg sudo
 
     if [[ "$NO_TWEAKS" -eq 0 ]]; then
@@ -6848,12 +7882,62 @@ step1_update_and_optimize() {
         setup_minimal_sysctl
     fi
 
-    # Проверяем ПОСЛЕДНИМ действием шага: после этой строки не выполняется
-    # ничего, что могло бы удалить пакет.
-    _verify_boot_critical "$critical_before"
+    if [[ "$skip" != "rpm" ]]; then
+        # Проверяем ПОСЛЕДНИМ действием шага: после этой строки не выполняется
+        # ничего, что могло бы удалить пакет.
+        _verify_boot_critical "$critical_before"
+    else
+        log_debug "RPM-путь: проверка критичных для загрузки пакетов пропущена (снимок строится по dpkg)."
+    fi
 
     log "Шаг 1 успешно завершен."
     request_reboot 2
+}
+
+# step1_update_rpm : RPM-аналог apt-обновления. Делает ровно то, чем apt-ветка
+# занята: приводит систему к свежим пакетам и решает, нужна ли перезагрузка.
+# Отличия принципиальные:
+#   - dnf upgrade не удаляет пакеты, поэтому блок защиты udev/initramfs не нужен;
+#   - ядро на EL обновляется в соседний каталог /lib/modules, а модуль догоняет его
+#     через weak-updates, так что перезагрузка нужна только когда загружаться будет
+#     ДРУГОЕ ядро - это спрашиваем у grubby, а не угадываем.
+step1_update_rpm() {
+    log "Обновление списков пакетов и самой системы (dnf)..."
+    local out rc bootk
+    # --refresh: metadata могла протухнуть в кэше, а нам важно получить пакет модуля
+    # под текущий ABI. Отказ не фатален: на RPM у машины часто стоят сторонние
+    # репозитории, и падение одного из них не повод бросать установку - наличие
+    # модуля и утилит шаг 2 проверяет по факту, а не по коду обновления.
+    out=$(LC_ALL=C dnf -y upgrade --refresh 2>&1)
+    rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        log_warn "dnf upgrade вернул $rc - продолжаем на том, что стоит; последние строки вывода:"
+        printf '%s\n' "$out" | tail -n 5 | while IFS= read -r _l; do log_warn "  $_l"; done
+    else
+        log "Система обновлена."
+    fi
+
+    # Перезагрузка нужна, только если загружаться будет другое ядро: на EL модуль
+    # живёт в weak-updates, и новое ядро без перезагрузки его не увидит, а старое
+    # видит его и так. Шаг 1 всё равно завершается перезагрузкой - как на apt-пути:
+    # шаг 2 проверяет boot_id именно потому, что между обновлением ядра и установкой
+    # модуля перезагрузка обязана состояться, и предсказуемый шаг дешевле ветки,
+    # где установщик сам решает пропустить reboot (для этого нужно ещё и вернуть
+    # main-циклу правильный current_step).
+    bootk=$(grubby --default-kernel 2>/dev/null)
+    if [[ -n "$bootk" && "$bootk" != "/boot/vmlinuz-$(uname -r)" ]]; then
+        log "Загружаться будет ядро ${bootk##*/vmlinuz-} (работает $(uname -r)) - перезагрузка нужна."
+    elif [[ -z "$bootk" ]]; then
+        log_debug "grubby не ответил (не RPM-загрузчик?); ориентир - вывод обновления."
+        if printf '%s' "$out" | grep -qE 'Upgraded[[:space:]]+kernel|Installing[[:space:]]+kernel'; then
+            log "В ходе обновления ставилось ядро - перезагрузка нужна."
+        else
+            log "Ядро вроде не менялось; перезагрузка всё равно запрашивается - шаг 2 не работает без неё."
+        fi
+    else
+        log "Ядро не менялось ($(uname -r)); перезагрузка всё равно запрашивается - шаг 2 не работает без неё."
+    fi
+    return 0
 }
 
 # ==============================================================================
@@ -7368,6 +8452,45 @@ _ppa_probe_suite() {
     esac
 }
 
+# step2_install_rpm : RPM-аналог шага 2. Отличается принципиально: здесь ничего не
+# собирается. PPA нет (это Launchpad, то есть Ubuntu), кодовое имя релиза не нужно,
+# hold не нужен (в COPR один пакет модуля, а не dkms с Recommends), пребилт-архивы
+# ARM не нужны (COPR сам собирает aarch64), DKMS нет вовсе.
+# Порядок: репозиторий -> пакеты -> модуль. Ошибки репозитория дорожатся заранее,
+# пока ничего не установлено.
+step2_install_rpm() {
+    local foreign modpkg
+    # apt-пакеты по соседству: amneziawg-dkms несёт второе дерево исходников
+    # модуля с тем же именем amneziawg. Рядом с пакетом из COPR он даёт два модуля,
+    # и какой из них загрузится - зависит от порядка в depmod.
+    foreign="$(_rpm_foreign_pkgs)"
+    if [[ -n "$foreign" ]]; then
+        die "В RPM-системе найдены пакеты apt-пути AmneziaWG: $foreign. Они несут второй модуль amneziawg (DKMS), и рядом с пакетом из COPR получится лотерея, какой из двух загрузится. Удалите их: sudo dnf remove $foreign -y, затем запустите установщик снова."
+    fi
+
+    _rpm_repo_setup
+
+    modpkg="$(_rpm_module_pkg)"
+    log "Установка пакетов AmneziaWG: $AWG_RPM_TOOLS и $modpkg..."
+    install_packages "$AWG_RPM_TOOLS" "$modpkg"
+
+    if ! command -v awg >/dev/null 2>&1; then
+        die "Пакет $AWG_RPM_TOOLS установлен, но команды awg в PATH нет. Проверьте: rpm -ql $AWG_RPM_TOOLS | grep bin. Затем запустите установщик снова."
+    fi
+
+    # QR-коды: qrencode на EL лежит в EPEL, на Fedora - в базе. Без него сервер
+    # рабочий, просто не будет QR-кодов и vpn:// в консоли, поэтому не die.
+    _rpm_install_tolerant qrencode
+
+    # Модуль. На Fedora его собирает akmods фоном, на EL он в пакете и готов сразу.
+    if ! _rpm_module_wait; then
+        die "Модуль ядра amneziawg не появился для ядра $(uname -r). Пакет $modpkg установлен, но ядро его не видит: так бывает при включённом Secure Boot (инструкция выше), после обновления ядра раньше пакета или при неполном обновлении. Проверьте: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y, затем перезагрузитесь и запустите установщик снова."
+    fi
+    log "Модуль amneziawg готов: $(_rpm_module_info)"
+    log "Шаг 2 завершен."
+    return 0
+}
+
 step2_install_amnezia() {
     update_state 2
 
@@ -7390,6 +8513,14 @@ step2_install_amnezia() {
     fi
 
     log "### ШАГ 2: Установка AmneziaWG и зависимостей ###"
+
+    # RPM-ветка: PPA, codename-маппинг, hold, DKMS и пребилт-пакеты ARM к ней не
+    # относятся - модуль приходит пакетом из COPR.
+    if _rpm_on; then
+        step2_install_rpm
+        return 0
+    fi
+
     _APT_UPDATED=0  # Reset: new sources will be added in this step
 
     # --ppa-amnezia-tolerant ОБЯЗАТЕЛЕН уже здесь: если на диске остался
@@ -9615,6 +10746,13 @@ step3_check_module() {
     kr=$(uname -r)
     if [[ "$cv" != "$kr" ]]; then
         log_warn "VerMagic НЕ совпадает: Модуль($cv) != Ядро($kr)!"
+        # На EL модуль из kmod-пакета собирается под то ядро, под которым собран
+        # пакет, и загружается в любое ядро той же минорной ветки: ABI держится
+        # гарантией Red Hat, а vermagic при этом отличается. Это штатная картина,
+        # а не поломка, и без пояснения пользователь уходит искать дефект.
+        if _rpm_on && [[ "$AWG_EL_MAJOR" =~ ^[0-9]+$ ]]; then
+            log_warn "Для Enterprise Linux это ожидаемо: kmod-amneziawg рассчитан на ABI всей мажорной ветки el${AWG_EL_MAJOR}, а не на одну сборку ядра. Если модуль грузится (lsmod), ничего делать не нужно."
+        fi
     else
         log "VerMagic совпадает."
     fi
@@ -9655,7 +10793,7 @@ step3_check_module() {
         awg20_candidate_support || _crc=$?
         (( _crc == 2 )) && _awg20_candidate_stale_die
         if (( _crc != 0 )); then
-            die "Установка автоматически перешла на AmneziaWG 2.0 ($(_awg31_fallback_reason "$AWG_PROTOCOL_FALLBACK")), но набор параметров 2.0 модуль не принял или вернул не теми значениями. Установка остановлена до шага 4. Запустите с --verbose, чтобы увидеть, на чём остановилась проба, и проверьте модуль: modprobe amneziawg; dkms status."
+            die "Установка автоматически перешла на AmneziaWG 2.0 ($(_awg31_fallback_reason "$AWG_PROTOCOL_FALLBACK")), но набор параметров 2.0 модуль не принял или вернул не теми значениями. Установка остановлена до шага 4. Запустите с --verbose, чтобы увидеть, на чём остановилась проба, и проверьте модуль: modprobe amneziawg; $(_awg_module_probe_hint)."
         fi
         log "Набор параметров 2.0 (автооткат: ${AWG_PROTOCOL_FALLBACK}) проверен на временном интерфейсе."
     fi
@@ -9671,15 +10809,26 @@ step3_check_module() {
 step4_setup_firewall() {
     update_state 4
     if [[ "$NO_TWEAKS" -eq 0 ]]; then
-        log "### ШАГ 4: Настройка фаервола UFW ###"
-        install_packages ufw
-        setup_improved_firewall || die "Ошибка настройки UFW."
+        if _rpm_on; then
+            # RPM: UFW нет в репозиториях, а firewalld стоит почти всегда и ведёт
+            # себя иначе - см. setup_firewalld.
+            log "### ШАГ 4: Настройка фаервола firewalld ###"
+            setup_firewalld || log_warn "firewalld настроен не целиком - часть правил не применилась (см. строки выше)."
+        else
+            log "### ШАГ 4: Настройка фаервола UFW ###"
+            install_packages ufw
+            setup_improved_firewall || die "Ошибка настройки UFW."
+        fi
         # Защита от CVE-2026-98432 установку не останавливает: VPN работает и
         # без неё, а поставить её позже можно отдельно.
         _awg_deploy_ipopts_guard || log_warn "Установка продолжается без защиты от CVE-2026-98432. Поставить её позже: sudo bash $0 --ipopts-guard"
         log "Шаг 4 завершен."
     else
-        log "### ШАГ 4: Пропуск настройки UFW (--no-tweaks) ###"
+        if _rpm_on; then
+            log "### ШАГ 4: Пропуск настройки firewalld (--no-tweaks) ###"
+        else
+            log "### ШАГ 4: Пропуск настройки UFW (--no-tweaks) ###"
+        fi
         log_warn "С --no-tweaks защита от CVE-2026-98432 (правило против TCP-пакетов с IP-опциями) не ставится. Поставить её отдельно: sudo bash $0 --ipopts-guard"
     fi
     update_state 5
@@ -10071,7 +11220,11 @@ step99_finish() {
     log "  sudo bash $MANAGE_SCRIPT_PATH help   # Управление клиентами"
     log "  systemctl status awg-quick@awg0      # Статус VPN"
     log "  awg show                              # Статус AmneziaWG"
-    log "  ufw status verbose                    # Статус Firewall"
+    if _rpm_on; then
+        log "  firewall-cmd --state                  # Статус Firewall"
+    else
+        log "  ufw status verbose                    # Статус Firewall"
+    fi
     log " "
     if [[ "${AWG_PROTOCOL:-2.0}" == "3.1" ]]; then
         log "ВАЖНО: профили третьей линии (3.1). Нужен клиент с поддержкой AmneziaWG 3.1"

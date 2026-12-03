@@ -345,7 +345,11 @@ PY
 }
 
 @test "facts: пустая корзина project_policy это отказ, а не пустая строка блока" {
-    _json "[x.__setitem__('project_policy', 'default') for x in d['platforms'] if x['id'] == 'ubuntu-26.04']"
+    # Опустеть должна вся корзина: с RPM-платформами в allowed их одиннадцать, и
+    # правка одной платформы (раньше Ubuntu 26.04 была в корзине одна) оставила бы
+    # строку блока заполненной - кейс падал бы на разошедшемся блоке, а не на той
+    # пустой корзине, которую он называет.
+    _json "[x.__setitem__('project_policy', 'default') for x in d['platforms'] if x.get('project_policy') == 'allowed']"
     run _check
     [ "$status" -eq 1 ]
     [[ "$output" == *"allowed"* ]]

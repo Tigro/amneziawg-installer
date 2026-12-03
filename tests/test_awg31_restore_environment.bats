@@ -21,6 +21,27 @@ _src() {
     ' "$1" | tr -d '\r'
 }
 
+# The skeleton of a function: what it does, without the prose. The same normalizer
+# as in tests/test_rpm_parity.bats - strings go first (a Russian and an English
+# message are the same statement), then comments, then layout. Stripping comments
+# before strings would eat the '#' inside "${x##*/vmlinuz-}".
+_skeleton() {
+    sed -e 's/"[^"]*"/""/g' \
+        -e "s/'[^']*'/''/g" \
+        -e 's/#.*$//' \
+        -e 's/^[[:space:]]*//' \
+        -e 's/[[:space:]]\{2,\}/ /g' \
+        | grep -v '^[[:space:]]*$'
+}
+
+# The family resolver of either file under one name. The library copy is named
+# differently on purpose - it must not shadow the installer's function when the
+# installer sources the library at step 5 - so the comparison compares the table,
+# not the header.
+_fam_skel() { # file, name
+    _src "$1" "$2" | sed "1s|^$2() {|pkg_family() {|" | _skeleton
+}
+
 @test "the copied environment functions match the installer in source, both languages" {
     local f pair inst lib a b
     for pair in "install_amneziawg.sh awg_common.sh" "install_amneziawg_en.sh awg_common_en.sh"; do
@@ -35,6 +56,29 @@ _src() {
     done
 }
 
+@test "the family table is the same in the installer and both libraries" {
+    # awg31_restore_blocker resolves an unset AWG_PKG_MGR through its own copy of
+    # the family table, because manage never runs step 0. The copy exists so the
+    # library cannot overwrite the installer's own function; that also means its
+    # ID list can rot in silence - an EL9 host would then be read as apt and the
+    # restore would refuse 3.1 with reason `kernel`. Prose differs, the table may
+    # not, so the comparison is made on the skeleton: strings and comments out.
+    local a b pair inst lib
+    for pair in "install_amneziawg.sh awg_common.sh" "install_amneziawg_en.sh awg_common_en.sh"; do
+        read -r inst lib <<< "$pair"
+        a=$(_fam_skel "$R/$inst" _awg_pkg_family)
+        b=$(_fam_skel "$R/$lib" _awg31_pkg_family)
+        [ -n "$a" ] || { echo "missing in $inst: _awg_pkg_family"; return 1; }
+        [ -n "$b" ] || { echo "missing in $lib: _awg31_pkg_family"; return 1; }
+        [ "$a" = "$b" ] || { echo "$lib: the family table diverges from $inst";
+            diff <(echo "$a") <(echo "$b") | head -20; return 1; }
+    done
+    a=$(_fam_skel "$R/awg_common.sh" _awg31_pkg_family)
+    b=$(_fam_skel "$R/awg_common_en.sh" _awg31_pkg_family)
+    [ "$a" = "$b" ] || { echo "the two libraries resolve the family differently";
+        diff <(echo "$a") <(echo "$b") | head -20; return 1; }
+}
+
 @test "the restore blocker is the same logic in both languages" {
     local a b
     a=$(_src "$R/awg_common.sh" awg31_restore_blocker)
@@ -43,13 +87,21 @@ _src() {
     [ "$a" = "$b" ]
 }
 
-# _blocker <arch> <kernel> [tools_ok 0|1] [module rc] : run the real blocker
-# from the library with the host facts and the two capabilities stubbed.
+# _blocker <arch> <kernel> [tools_ok 0|1] [module rc] [family apt|dnf|""] [os_id] :
+# run the real blocker from the library with the host facts and the two
+# capabilities stubbed. The family is passed explicitly and defaults to apt: the
+# assertions below describe the apt rule, while an unset marker makes the library
+# resolve it from the HOST (/etc/os-release), so on an RPM build box every apt
+# assertion would silently measure the RPM rule instead. An empty family leaves the
+# marker unset and tests that resolution itself; then os_id pins the recorded OS_ID
+# so the result does not depend on the build machine either.
 _blocker() {
-    local lib="$1" arch="$2" kver="$3" tools="${4:-0}" mod="${5:-0}"
-    ARCH="$arch" KVER="$kver" TOOLS="$tools" MOD="$mod" timeout 30 bash -c '
+    local lib="$1" arch="$2" kver="$3" tools="${4:-0}" mod="${5:-0}" mgr="${6-apt}" osid="${7-}"
+    ARCH="$arch" KVER="$kver" TOOLS="$tools" MOD="$mod" MGR="$mgr" OSID="$osid" timeout 30 bash -c '
         log() { :; }; log_warn() { :; }; log_error() { :; }; log_debug() { :; }
         source "$1" >/dev/null 2>&1 || true
+        [[ -z "$MGR" ]] || export AWG_PKG_MGR="$MGR"
+        [[ -z "$OSID" ]] || export OS_ID="$OSID"
         _awg31_host_arch() { printf "%s" "$ARCH"; }
         uname() { [[ "$1" == -r ]] && { echo "$KVER"; return 0; }; command uname "$@"; }
         awg31_tools_support() { return "$TOOLS"; }
@@ -84,6 +136,44 @@ _blocker() {
         [ "$(_blocker "$lib" amd64 6.8.0 1 1)" = tools_old ]
         [ "$(_blocker "$lib" amd64 6.8.0 0 1)" = module_line2 ]
         [ "$(_blocker "$lib" amd64 6.8.0 0 2)" = module_probe_failed ]
+    done
+}
+
+@test "restore blocker: the RPM path ignores the kernel threshold, both languages" {
+    # The 6.7 threshold is an apt/PPA rule about HOW the module gets built. On RPM
+    # the module arrives from COPR already built for the family, so an EL9 host with
+    # a 5.14 kernel must be allowed to restore a 3.1 backup - refusing it would bury
+    # a server whose module does understand the third line (the same bypass the
+    # installer gate has; the library copy must not fall behind it).
+    local lib
+    for lib in "$R/awg_common.sh" "$R/awg_common_en.sh"; do
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 dnf)" = pass ]
+        [ "$(_blocker "$lib" x86_64 5.14.0-427.44.1.el9_4.x86_64 0 0 dnf)" = pass ]
+        [ "$(_blocker "$lib" aarch64 5.14.0-427.44.1.el9_4.aarch64 0 0 dnf)" = pass ]
+        # the same host under the apt rule does get the kernel code: what decides is
+        # the family, not the kernel
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 apt)" = kernel ]
+        # on RPM the probes still decide - the bypass is not a blank cheque
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 1 0 dnf)" = tools_old ]
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 1 dnf)" = module_line2 ]
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 2 dnf)" = module_probe_failed ]
+        # and the architecture still comes first: 32-bit ARM is not a third-line host
+        [ "$(_blocker "$lib" armhf 5.14.0-427.44.1.el9_4.x86_64 0 0 dnf)" = arm ]
+    done
+}
+
+@test "restore blocker: with no marker the family is resolved, OS_ID first, both languages" {
+    # manage never runs step 0, so AWG_PKG_MGR is empty when it calls the blocker;
+    # the library then resolves the family on its own. OS_ID - recorded at install
+    # time - wins over /etc/os-release, which also keeps this check independent of
+    # whatever machine it runs on.
+    local lib
+    for lib in "$R/awg_common.sh" "$R/awg_common_en.sh"; do
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 "" almalinux)" = pass ]
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 "" fedora)" = pass ]
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 "" ubuntu)" = kernel ]
+        # an unknown family is not dnf: the apt rule stays, the conservative choice
+        [ "$(_blocker "$lib" amd64 5.14.0-427.44.1.el9_4.x86_64 0 0 "" somegdistro)" = kernel ]
     done
 }
 

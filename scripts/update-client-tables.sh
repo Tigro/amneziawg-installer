@@ -28,6 +28,11 @@
 # 64-битного ARM (arm64, aarch64; с v6.2.0 обязан отвечать как x86_64 и делит с
 # ним столбец) и 32-битного ARM (armhf, armel). Ячейка - это её ответ: пусто =
 # 3.1, иначе 2.0 с кодом.
+# Вызов идёт с AWG_PKG_MGR из строки матрицы, а не с пустым окружением: порог
+# 6.7 - про способ сборки модуля на apt/PPA, на dnf модуль приезжает из COPR
+# уже собранным для семейства. Без маркера EL9 со штатным ядром 5.14 мерился бы
+# по apt-порогу и получил бы в таблицу 2.0, которого установщик на такой машине
+# не даёт; молчал бы об этом датированный документ.
 # Сверка по регуляркам пропускала бы перевёрнутое сравнение и ветку ARM, которая
 # перестала возвращаться (ревью 11 oct). Шаг 3 (утилиты и модуль) этим не
 # проверяется: он зависит от того, что приедет на машину, и описан в сноске
@@ -309,6 +314,9 @@ if not BASH:
 FUNCS = ('_kernel_supports_awg3', 'awg31_environment_blocker')
 SENTINEL = '@@gate-done@@'
 STEP3_CODES = ('tools_old', 'module_line2', 'module_probe_failed')
+# Семейства пакетов - те же значения, что лежат в pkg_mgr матрицы: они уходят в
+# проверку шага 0 через AWG_PKG_MGR и решают, применять ли apt-порог ядра.
+PKG_MGRS = ('apt', 'dnf')
 
 
 # Определения функций и присваивания переменных считаются С ЗАПАСОМ: любое
@@ -350,7 +358,7 @@ def gate_source(name):
     return ''.join(cut_function(name, body, fn) for fn in FUNCS)
 
 
-def gate(src, name, arch, kver):
+def gate(src, name, arch, kver, pkg='apt'):
     # Пустой ответ = 3.1, иначе код причины. Защиты от пустоты по другой причине:
     # stderr обязан быть пуст («command not found» от недостающей функции), метка
     # после вызова обязана дойти (ранний exit в вырезанном куске), окружение
@@ -361,10 +369,20 @@ def gate(src, name, arch, kver):
     # тоже требует 0), поэтому и сборщик считает его сбоем, а не ответом 3.1.
     script = (src + 'awg31_environment_blocker pre "$1" "$2"\n'
               'printf "%s%%d" "$?"\n' % SENTINEL)
+    # pkg - семейство пакетов, и оно обязано быть названным: AWG_PKG_MGR -
+    # единственный источник решения для _kernel_supports_awg3 (порог 6.7 не
+    # применяется там, где модуль приезжает из COPR уже собранным для семейства),
+    # а изолированный вызов /etc/os-release не читает. Молчаливый пустой маркер
+    # означал бы apt-поведение для всех систем сразу - так EL9 с ядром 5.14 и
+    # получал 2.0, которого установщик на такой машине не даёт.
+    if pkg not in PKG_MGRS:
+        unverified('%s: семейство %r не из %s: сборщик вызывает проверку шага 0 '
+                   'без семейства только по недосмотру' % (name, pkg, ', '.join(PKG_MGRS)))
     try:
         p = subprocess.run([BASH, '-s', arch, kver], input=script.encode('utf-8'),
                            capture_output=True, timeout=30,
-                           env={'PATH': os.environ.get('PATH', ''), 'LC_ALL': 'C'})
+                           env={'PATH': os.environ.get('PATH', ''), 'LC_ALL': 'C',
+                                'AWG_PKG_MGR': pkg})
     except Exception as e:
         unverified('%s: не удалось вызвать проверку шага 0 через %s: %s' % (name, BASH, e))
     out, err = p.stdout.decode('utf-8', 'replace'), p.stderr.decode('utf-8', 'replace')
@@ -372,13 +390,32 @@ def gate(src, name, arch, kver):
     ok = bool(m) and m.group(2) == '0'
     out = m.group(1) if m else out
     if p.returncode != 0 or err.strip() or not ok:
-        unverified('%s: проверка шага 0 (%s, %s) ответила rc=%d, вывод %r, stderr %r'
-                   % (name, arch, kver, p.returncode, out, err.strip()))
+        unverified('%s: проверка шага 0 (%s, %s, %s) ответила rc=%d, вывод %r, stderr %r'
+                   % (name, arch, kver, pkg, p.returncode, out, err.strip()))
     return out
 
 
 try:
-    platforms = json.loads(read(MATRIX))['platforms']
+    matrix = json.loads(read(MATRIX))
+    platforms = matrix['platforms']
+    # Названия семейств - из display матрицы: её ключи и есть список семейств
+    # (об этом её же $comment), а словарь, зашитый здесь, уже падал KeyError на
+    # новом семействе: RPM-платформы были в матрице раньше, чем этот скрипт о
+    # них узнал.
+    display = matrix.get('display')
+    if not isinstance(display, dict) or not display:
+        raise ValueError('в %s нет объекта display - именно из него берутся '
+                         'названия семейств' % MATRIX)
+    labels = {}
+    for fam, meta in display.items():
+        if fam == '$comment':
+            continue
+        if not isinstance(meta, dict) or not isinstance(meta.get('label'), str) \
+                or not meta['label'].strip():
+            raise ValueError('display.%s: label должен быть непустой строкой' % fam)
+        labels[fam] = meta['label']
+    if not labels:
+        raise ValueError('в %s один лишь $comment в display - семейств нет' % MATRIX)
     stock = []
     # lifecycle - производное поле, но его сверяет с датами проверка 4b в
     # check-docs-consistency.sh, поэтому здесь ему можно верить.
@@ -388,8 +425,19 @@ try:
         kv = p.get('stock_kernel')
         if not isinstance(kv, str) or not re.match(r'^\d+\.\d+\Z', kv):
             raise ValueError('stock_kernel у %r не вида N.N: %r' % (p.get('id'), kv))
-        label = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}[p['os']]
-        stock.append(('%s %s' % (label, p['version']), kv))
+        if p.get('os') not in labels:
+            raise ValueError('семейство %r у платформы %r есть у платформы, но нет в display'
+                             % (p.get('os'), p.get('id')))
+        label = labels[p['os']]
+        # pkg_mgr идёт вместе со строкой: он решает, применять ли apt-порог ядра.
+        # Пустое или неизвестное значение - ошибка формата, а не apt-поведение по
+        # умолчанию: иначе платформа, о которой сборщик ещё не знает, молча
+        # вернулась бы в таблицу с 2.0.
+        pm = p.get('pkg_mgr')
+        if pm not in PKG_MGRS:
+            raise ValueError('pkg_mgr у %r не из %s: %r'
+                             % (p.get('id'), ' / '.join(PKG_MGRS), pm))
+        stock.append(('%s %s' % (label, p['version']), kv, pm))
     if not stock:
         raise ValueError('не осталось ни одной вышедшей платформы')
 except SystemExit:
@@ -426,18 +474,18 @@ threshold = None
 for name in INSTALLERS:
     src = gate_source(name)
     rows_h = []
-    for label, kv in stock:
+    for label, kv, pm in stock:
         k = kv + '.0'
         # С v6.2.0 64-битный ARM делит столбец с x86_64: это утверждение
         # проверяется на каждой строке, а не берётся на веру. 32-битный ARM
         # (armhf и armel) - свой столбец, и оба его имени обязаны отвечать
         # одинаково.
-        x86 = gate(src, name, 'amd64', k)
-        a64 = {gate(src, name, a, k) for a in ('arm64', 'aarch64')}
+        x86 = gate(src, name, 'amd64', k, pm)
+        a64 = {gate(src, name, a, k, pm) for a in ('arm64', 'aarch64')}
         if a64 != {x86}:
             unverified('%s: arm64 и x86_64 на ядре %s получают разное: %s и %r - общий '
                        'столбец это не выражает' % (name, kv, sorted(a64), x86))
-        arm = {gate(src, name, a, k) for a in ('armhf', 'armel')}
+        arm = {gate(src, name, a, k, pm) for a in ('armhf', 'armel')}
         if len(arm) != 1:
             unverified('%s: armhf и armel на ядре %s получают разное: %s - столбец ARM 32-bit '
                        'это не выражает' % (name, kv, sorted(arm)))
@@ -451,8 +499,8 @@ for name in INSTALLERS:
         unverified('%s: порог ядра (local min_maj=N min_min=N) найден %d раз' % (name, len(lit)))
     maj, mnr = int(lit[0][0]), int(lit[0][1])
     below = '%d.%d.0' % ((maj, mnr - 1) if mnr > 0 else (maj - 1, 99))
-    if gate(src, name, 'amd64', '%d.%d.0' % (maj, mnr)) != '' or (
-            gate(src, name, 'amd64', below) == ''):
+    if gate(src, name, 'amd64', '%d.%d.0' % (maj, mnr), 'apt') != '' or (
+            gate(src, name, 'amd64', below, 'apt') == ''):
         unverified('%s: порог %d.%d в тексте не совпадает с поведением проверки' % (name, maj, mnr))
     if threshold not in (None, (maj, mnr)):
         unverified('порог ядра в установщиках разный: %s и %s' % (threshold, (maj, mnr)))
@@ -460,14 +508,27 @@ for name in INSTALLERS:
     # Сноска утверждает «на 32-битном ARM 2.0 при любом ядре», «64-битный ARM
     # с порога получает 3.1» и называет коды шага 3: все три утверждения
     # сверяются с поведением установщика, а не берутся на веру.
-    for kv in ('%d.%d.0' % threshold, '99.0.0'):
-        if {gate(src, name, a, kv) for a in ('armhf', 'armel', 'armv7l')} != {'arm'}:
+    # Оба семейства пакетов: сноска обещает «2.0 при любом ядре на 32-битном ARM»
+    # и «3.1 с порога на 64-битном» для apt и RPM сразу, а на RPM порог ядра вообще
+    # не применяется. Проверить одно окружение - значит проверить половину фразы.
+    for kv, pm in [('%d.%d.0' % threshold, p) for p in PKG_MGRS] \
+            + [('99.0.0', p) for p in PKG_MGRS]:
+        if {gate(src, name, a, kv, pm) for a in ('armhf', 'armel', 'armv7l')} != {'arm'}:
             unverified('%s: на 32-битном ARM с ядром %s ответ не arm, а сноска обещает 2.0 при '
                        'любом ядре' % (name, kv))
-        if {gate(src, name, a, kv) for a in ('arm64', 'aarch64')} != {''}:
+        if {gate(src, name, a, kv, pm) for a in ('arm64', 'aarch64')} != {''}:
             unverified('%s: на 64-битном ARM с ядром %s ответ не 3.1, а сноска его обещает'
                        % (name, kv))
-    if gate(src, name, 'arm64', below) != 'kernel':
+    # Обход порога на RPM - тоже утверждение сноски: там модуль приезжает из COPR
+    # уже собранным для семейства, и версия ядра поколение не решает. Без этой
+    # проверки снятие обхода в установщике дало бы в таблицу строки 2.0 вместо
+    # падения проверки.
+    rpm_below = {gate(src, name, a, below, 'dnf')
+                 for a in ('amd64', 'x86_64', 'arm64', 'aarch64')}
+    if rpm_below != {''}:
+        unverified('%s: на RPM с ядром %s x86_64 и ARM64 получают не 3.1, а сноска '
+                   'обещает, что порог ядра на RPM не применяется' % (name, below))
+    if gate(src, name, 'arm64', below, 'apt') != 'kernel':
         unverified('%s: на 64-битном ARM с ядром %s ответ не kernel, а сноска обещает порог, '
                    'как у x86_64' % (name, below))
     # Переход на 2.0 по кодам шага 3 решает _awg31_post_fallback_allowed: она
@@ -505,6 +566,14 @@ if answers[INSTALLERS[0]] != answers[INSTALLERS[1]]:
     unverified('проверка шага 0 в RU и EN установщиках отвечает по-разному: %s / %s'
                % (answers[INSTALLERS[0]], answers[INSTALLERS[1]]))
 hosts = answers[INSTALLERS[0]]
+# Семейства, где модуль приезжает из COPR уже собранным: они перечислены в сноске
+# к таблице хостов. Список строится из тех же строк матрицы, что и сама таблица,
+# чтобы новая RPM-платформа не заставляла править прозу, и остаётся пустым, если
+# таких платформ нет - тогда в таблице не о чем говорить и сноски нет.
+RPM_LABELS = list(dict.fromkeys(labels[p['os']] for p in platforms
+                                if p.get('lifecycle') != 'unreleased'
+                                and p.get('pkg_mgr') == 'dnf' and p['os'] in labels))
+
 
 # --- рендер ------------------------------------------------------------------
 MONTHS = {
@@ -553,6 +622,9 @@ T = {
                  'получает 3.1; на 32-битном ARM поколение 2.0 при любом ядре. Это проверка шага 0. На шаге 3 установщик может '
                  'перейти на 2.0 и на подходящей системе, если утилиты `awg` или модуль не понимают '
                  'третью линию или проверить модуль не удалось (коды {codes}).',
+        'hrpm': 'Порог {k} касается систем, где модуль собирается под ядро и берётся из PPA. '
+                'Там, где модуль приезжает из COPR уже собранным для семейства ({rpm}), '
+                'версия ядра поколение не меняет: решение остаётся за пробой на шаге 3.',
     },
     'en': {
         'note': '<!-- Generated by scripts/update-client-tables.sh from docs/clients-matrix.json.\n'
@@ -578,6 +650,10 @@ T = {
                  '3.1; on 32-bit ARM the generation is 2.0 with any kernel. That is the step 0 check. At step 3 the installer '
                  'can also switch to 2.0 on a suitable system when the `awg` tools or the module do '
                  'not understand the third line or the module check itself fails (codes {codes}).',
+        'hrpm': 'The {k} threshold applies to systems where the module is built for the '
+                'kernel and taken from the PPA. Where the module arrives from COPR already '
+                'built for the family ({rpm}), the kernel version does not change the '
+                'generation: the step 3 probe decides there.',
     },
 }
 
@@ -624,6 +700,8 @@ def render_hosts(lang):
         out.append('| %s | %s | %s | %s |' % (label, kv, cell(x86, t), cell(arm, t)))
     out += ['', t['hfoot'].format(k='%d.%d' % threshold,
                                   codes=', '.join('`%s`' % c for c in STEP3_CODES))]
+    if RPM_LABELS:
+        out += ['', t['hrpm'].format(k='%d.%d' % threshold, rpm=', '.join(RPM_LABELS))]
     return '\n'.join(out)
 
 

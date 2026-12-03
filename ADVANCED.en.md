@@ -382,8 +382,20 @@ The generation a new install gets without `--protocol`, by system, on the stock 
 | Ubuntu 26.04 | 7.0 | 3.1 | 2.0, code `arm` |
 | Debian 13 | 6.12 | 3.1 | 2.0, code `arm` |
 | Debian 12 | 6.1 | 2.0, code `kernel` | 2.0, code `arm` |
+| Fedora 44 | 6.19 | 3.1 | 2.0, code `arm` |
+| Fedora 45 | 7.2 | 3.1 | 2.0, code `arm` |
+| CentOS Stream 9 | 5.14 | 3.1 | 2.0, code `arm` |
+| CentOS Stream 10 | 6.12 | 3.1 | 2.0, code `arm` |
+| AlmaLinux 9 | 5.14 | 3.1 | 2.0, code `arm` |
+| AlmaLinux 10 | 6.12 | 3.1 | 2.0, code `arm` |
+| Rocky Linux 9 | 5.14 | 3.1 | 2.0, code `arm` |
+| Rocky Linux 10 | 6.12 | 3.1 | 2.0, code `arm` |
+| RHEL 9 | 5.14 | 3.1 | 2.0, code `arm` |
+| RHEL 10 | 6.12 | 3.1 | 2.0, code `arm` |
 
 The installer looks at the running kernel, not the stock one: a system on x86_64 or 64-bit ARM booted with kernel 6.7 or newer (from backports, for example) gets 3.1; on 32-bit ARM the generation is 2.0 with any kernel. That is the step 0 check. At step 3 the installer can also switch to 2.0 on a suitable system when the `awg` tools or the module do not understand the third line or the module check itself fails (codes `tools_old`, `module_line2`, `module_probe_failed`).
+
+The 6.7 threshold applies to systems where the module is built for the kernel and taken from the PPA. Where the module arrives from COPR already built for the family (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL), the kernel version does not change the generation: the step 3 probe decides there.
 <!-- hosts:end -->
 
 The generation and how it was chosen are recorded in `/root/awg/awgsetup_cfg.init`: `AWG_PROTOCOL` (`2.0` or `3.1`), `AWG_PROTOCOL_SOURCE` (`default` if the generation came from the default, `explicit` if from the flag) and `AWG_PROTOCOL_FALLBACK` (the reason code if the installer switched to 2.0 by itself). A server installed before version 6.0.0 has no `AWG_PROTOCOL_SOURCE`, and its `AWG_PROTOCOL` marker is `2.0` (since v5.32.0) or absent (earlier); either way it reads as 2.0.

@@ -144,7 +144,24 @@ if not re.match(r'^\d{4}-\d{2}-\d{2}$', last_verified or ''):
     die('verification.last_verified в %s не дата вида YYYY-MM-DD: %r'
         % (MATRIX, last_verified))
 
-OS_LABEL = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
+# Семейства берутся из матрицы: ключи её объекта display - единственный список
+# семейств (это обещает её же $comment), а label - то имя, которым матрица
+# называет семейство в прозе. Свой словарь здесь был вторым местом, где семейство
+# надо помнить: RPM-платформы уже были в матрице, а этот скрипт падал с KeyError.
+display = matrix.get('display')
+if not isinstance(display, dict) or not display:
+    die('%s: нет объекта display - именно из него скрипт берёт названия семейств'
+        % MATRIX)
+OS_LABEL = {}
+for _fam, _meta in display.items():
+    if _fam == '$comment':
+        continue
+    if not isinstance(_meta, dict) or not isinstance(_meta.get('label'), str) \
+            or not _meta['label'].strip():
+        die('display.%s: label должен быть непустой строкой' % _fam)
+    OS_LABEL[_fam] = _meta['label']
+if not OS_LABEL:
+    die('%s: в display один лишь $comment - семейств нет' % MATRIX)
 buckets = {'default': [], 'allowed': [], 'discouraged': []}
 
 for p in platforms:
@@ -331,7 +348,9 @@ TEXT = {
         # утверждала неправду ровно того класса, ради которого блок и заведён.
         'module': ('Модуль ядра',
                    'DKMS из PPA Amnezia; на ядрах старее 6.7 (штатный Debian 12) - '
-                   'модуль из исходников закреплённого тега 3.1 с профилем 2.0; на ARM для поколения 2.0 - готовые сборки'),
+                   'модуль из исходников закреплённого тега 3.1 с профилем 2.0; на ARM для поколения 2.0 - готовые сборки; '
+                   'на RPM (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL) - пакет модуля из COPR: '
+                   '`akmod-amneziawg` на Fedora, `kmod-amneziawg` на EL'),
         'profile': ('Профиль конфигурации',
                     'AmneziaWG 3.1 для новой установки, в том числе на ARM64; 2.0 - флагом `--protocol=2.0` или '
                     'автоматически там, где установщик 3.1 не выдаёт (ядро старее 6.7, 32-битный ARM); '
@@ -350,7 +369,9 @@ TEXT = {
         'arch': ('Architectures', arch_line),
         'module': ('Kernel module',
                    'DKMS from the Amnezia PPA; on kernels older than 6.7 (a stock Debian 12) '
-                   'a module built from source, from the pinned 3.1 tag with the 2.0 profile; on ARM, prebuilt packages for generation 2.0'),
+                   'a module built from source, from the pinned 3.1 tag with the 2.0 profile; on ARM, prebuilt packages for generation 2.0; '
+                   'on RPM (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL) a module package from COPR: '
+                   '`akmod-amneziawg` on Fedora, `kmod-amneziawg` on EL'),
         'profile': ('Config profile',
                     'AmneziaWG 3.1 for a new install, ARM64 included; 2.0 with `--protocol=2.0`, or '
                     'automatically where the installer does not issue 3.1 (kernel older than 6.7, 32-bit ARM); '

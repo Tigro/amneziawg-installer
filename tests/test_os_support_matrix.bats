@@ -21,17 +21,29 @@ print('\n'.join(sorted('%s:%s' % (p['os'], p['version']) for p in d['platforms']
 }
 
 # The literals check_os_version accepts, as "os:version" lines, sorted.
+# The family list comes from the matrix: a copy of the names here would be a
+# second place to remember them, and the point of the matrix is that there is no
+# second place. A family that is in the matrix but not in the code simply shows
+# up as a missing literal, which is what the diff in the tests below reports.
 _installer_set() { # file
-    awk '/^check_os_version\(\) \{$/,/^}$/' "$1" | awk '
-        /^[[:space:]]*ubuntu\)/ { fam = "ubuntu" }
-        /^[[:space:]]*debian\)/ { fam = "debian" }
-        /;;/ { fam = "" }
-        fam != "" {
+    local fams
+    fams=$(_matrix_set | cut -d: -f1 | sort -u | tr '\n' ' ')
+    awk '/^check_os_version\(\) \{$/,/^}$/' "$1" | awk -v fams="$fams" '
+        BEGIN { n = split(fams, f, " "); for (i = 1; i <= n; i++) if (f[i] != "") isfam[f[i]] = 1 }
+        {
+            if (match($0, /^[[:space:]]*[a-z_]+\)/)) {
+                a = substr($0, RSTART, RLENGTH)
+                gsub(/[[:space:]()]/, "", a)
+                fam = (a in isfam) ? a : ""
+            }
+            if ($0 ~ /;;/) fam = ""
             line = $0
-            while (match(line, /"\$OS_VERSION" == "[^"]+"/)) {
-                v = substr(line, RSTART, RLENGTH); sub(/.*== "/, "", v); sub(/"$/, "", v)
-                print fam ":" v
-                line = substr(line, RSTART + RLENGTH)
+            if (fam != "") {
+                while (match(line, /"\$OS_VERSION" == "[^"]+"/)) {
+                    v = substr(line, RSTART, RLENGTH); sub(/.*== "/, "", v); sub(/"$/, "", v)
+                    print fam ":" v
+                    line = substr(line, RSTART + RLENGTH)
+                }
             }
         }' | sort
 }
@@ -108,7 +120,7 @@ import io, json, sys
 d = json.load(io.open(sys.argv[1], encoding='utf-8'))
 print('\n'.join(sorted({t for p in d['platforms'] for t in p['arm_prebuilt_targets']})))
 " "$MATRIX")
-    w=$(grep -oE '^[[:space:]]*- id: [a-z0-9-]+' "$WF" | sed 's/.*id: //' | sort -u)
+    w=$(grep -oE '^[[:space:]]*- id: [a-z0-9-]+' "$WF" | sed 's/.*id: //' | LC_ALL=C sort -u)
     [ -n "$m" ] && [ -n "$w" ]
     [ "$m" = "$w" ] || { echo "matrix: $m"; echo "workflow: $w"; false; }
 }

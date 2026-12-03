@@ -200,20 +200,32 @@ line_of() {
 
 @test "boot-critical: verification is the last action before the reboot" {
     # This is the assertion that keeps the guard meaningful. install_packages
-    # still runs after the upgrade and calls apt install without --no-remove, so
-    # a check placed any earlier leaves a window of the same class it closes.
+    # calls apt install without --no-remove, so a check placed any earlier leaves
+    # a window of the same class it closes. Since the RPM port the tail of step 1
+    # lives in step1_finalize, the function both routes end with, so the chain is
+    # checked in two halves: step 1 has to hand over to the finalizer as its last
+    # action, and the finalizer has to verify immediately before the reboot.
     for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
-        local body verify reboot between
+        local body tail live handover after verify reboot between
         body=$(extract_func "$f" step1_update_and_optimize)
-        [ -n "$body" ]
-        verify=$(echo "$body" | grep -n -m1 '_verify_boot_critical "\$critical_before"' | cut -d: -f1)
-        reboot=$(echo "$body" | grep -n -m1 'request_reboot 2' | cut -d: -f1)
+        tail=$(extract_func "$f" step1_finalize)
+        [ -n "$body" ] && [ -n "$tail" ]
+        live=$(echo "$body" | grep -vE '^[[:space:]]*#')
+        handover=$(echo "$live" | grep -n -m1 '^    step1_finalize "\$critical_before"$' | cut -d: -f1)
+        [ -n "$handover" ]
+        # Nothing may follow the handover: a step that installs something after
+        # the finalizer verified would reopen the window the guard closes.
+        after=$(echo "$live" | sed -n "$((handover + 1)),\$p" | grep -vE '^[[:space:]]*(#|$|})' || true)
+        [ -z "$after" ]
+        verify=$(echo "$tail" | grep -n -m1 '_verify_boot_critical "\$critical_before"' | cut -d: -f1)
+        reboot=$(echo "$tail" | grep -n -m1 'request_reboot 2' | cut -d: -f1)
         [ -n "$verify" ] && [ -n "$reboot" ]
         [ "$verify" -lt "$reboot" ]
-        # Only blank lines, comments and plain log calls may separate the two.
-        # Listing forbidden commands instead would miss a wrapper: install_packages
-        # is a function, so a grep for "apt install" walks straight past it.
-        between=$(echo "$body" | sed -n "$((verify + 1)),$((reboot - 1))p"             | grep -vE '^[[:space:]]*(#|$)' | grep -vE '^[[:space:]]*log "' || true)
+        # Only blank lines, comments, the rpm branch of the check and plain log
+        # calls may separate the two. Listing forbidden commands instead would
+        # miss a wrapper: install_packages is a function, so a grep for
+        # "apt install" walks straight past it.
+        between=$(echo "$tail" | sed -n "$((verify + 1)),$((reboot - 1))p" | grep -vE '^[[:space:]]*(#|$|else|fi|log)' || true)
         [ -z "$between" ]
     done
 }
@@ -435,8 +447,9 @@ line_of() {
     # green. That is the same hole the six behavioural tests above were written
     # to close for the other new function.
     for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
-        local body live upgrade kept install
+        local body tail live upgrade kept handover install
         body=$(extract_func "$f" step1_update_and_optimize)
+        tail=$(extract_func "$f" step1_finalize)
         [ -n "$(extract_func "$f" _warn_kept_back)" ]
         # Comments only, please: the first version of this test matched a
         # comment that merely mentions install_packages and concluded the order
@@ -444,12 +457,15 @@ line_of() {
         live=$(echo "$body" | grep -vE '^[[:space:]]*#')
         upgrade=$(echo "$live" | grep -n -m1 '|| _die_upgrade_failed' | cut -d: -f1)
         kept=$(echo "$live" | grep -n -m1 '^    _warn_kept_back$' | cut -d: -f1)
-        install=$(echo "$live" | grep -n -m1 '^    install_packages ' | cut -d: -f1)
-        [ -n "$upgrade" ] && [ -n "$kept" ] && [ -n "$install" ]
-        # After the upgrade, and BEFORE install_packages: the list has to
-        # describe the state right after the upgrade, not after later additions.
+        handover=$(echo "$live" | grep -n -m1 '^    step1_finalize "\$critical_before"$' | cut -d: -f1)
+        install=$(echo "$tail" | grep -vE '^[[:space:]]*#' | grep -n -m1 '^    install_packages ' | cut -d: -f1)
+        [ -n "$upgrade" ] && [ -n "$kept" ] && [ -n "$handover" ] && [ -n "$install" ]
+        # After the upgrade, and BEFORE anything that can still add or drop a
+        # package: the list has to describe the state right after the upgrade.
+        # install_packages now lives in the finalizer step 1 hands over to, so the
+        # handover line is what keeps it after the report.
         [ "$upgrade" -lt "$kept" ]
-        [ "$kept" -lt "$install" ]
+        [ "$kept" -lt "$handover" ]
     done
 }
 

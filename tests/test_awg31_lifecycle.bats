@@ -650,10 +650,19 @@ _inst_run() {
     [[ "$inst" == *_en.sh ]] && lib=awg_common_en.sh
     cp "$BATS_TEST_DIRNAME/../$lib" "$A/awg_common.sh"
     mkdir -p "$TEST_DIR/sysnet"
+    # The sandbox declares its OS. Step 0 sources /etc/os-release, and the whole
+    # install follows that one read: DKMS or COPR package, the apt retry ban against
+    # CVE-2026-109518, the PPA. The cases below assert the apt host this suite was
+    # written for, so inheriting the build machine made them measure whatever the
+    # runner happens to run - on an RPM box step 0 took the COPR branch and, since
+    # the RPM gate in _apt_noretry_enable, the retry-ban assertions failed on a
+    # reason they never test. Ubuntu 24.04 is the matrix's reference apt platform.
+    printf 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME="noble"\nPRETTY_NAME="Ubuntu 24.04.1 LTS"\n' > "$TEST_DIR/os-release"
     sed -e "s|^AWG_DIR=\"/root/awg\"\$|AWG_DIR=\"$A\"|" \
         -e "s|^SERVER_CONF_FILE=\"/etc/amnezia/amneziawg/awg0.conf\"\$|SERVER_CONF_FILE=\"$SC\"|" \
         -e "s|^SYS_NET_DIR=\"/sys/class/net\"\$|SYS_NET_DIR=\"$TEST_DIR/sysnet\"|" \
         -e "s|^APT_NORETRY_CONF=\"/etc/apt/apt.conf.d/99zz-amneziawg-installer-noretries\"\$|APT_NORETRY_CONF=\"$TEST_DIR/apt-noretry.conf\"|" \
+        -e "s|/etc/os-release|$TEST_DIR/os-release|g" \
         -e "s|/etc/amnezia|$TEST_DIR/etc-amnezia|g" \
         -e '/^while (( current_step < 99 )); do$/,$d' "$inst" > "$copy"
     # every substitution must have happened, or the run would touch the host
@@ -663,6 +672,7 @@ _inst_run() {
         -e "APT_NORETRY_CONF=\"$TEST_DIR/apt-noretry.conf\"" "$copy")
     [ "$n" -eq 4 ] || { echo "path substitution failed ($n of 4)" >&2; return 1; }
     if grep -q '/etc/amnezia' "$copy"; then echo "/etc/amnezia left in the copy" >&2; return 1; fi
+    if grep -q '/etc/os-release' "$copy"; then echo "/etc/os-release left in the copy" >&2; return 1; fi
     if grep -q '^while (( current_step < 99 ))' "$copy"; then echo "main loop not cut" >&2; return 1; fi
     cat >> "$copy" << 'TAIL'
 echo "STEP0_DONE step=$current_step"

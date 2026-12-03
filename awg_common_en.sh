@@ -1962,6 +1962,23 @@ _kernel_supports_awg3() {
     # as "NOT supported" -> the pinned path with the 2.0 profile (the conservative
     # choice: it never breaks connectivity, it only withholds 3.1 features).
     # Pure function with no external deps (bats: extracted via sed-range + source).
+    #
+    # 🔴 On the RPM path this check does NOT apply, and that is not a concession
+    # but a different meaning. The 6.7 threshold is about HOW the module is built:
+    # on PPA/DKMS below 6.7 the 3.0 code was installed and the installer
+    # deliberately went over to the pinned 2.0. Here nothing is built at all:
+    # kmod-amneziawg from COPR carries one and the same version on EL9 with a 5.14
+    # kernel and on Fedora with a 7.x kernel, and EL9 with 5.14 would get a 2.0
+    # profile on a module that does understand the third line. On RPM the probe
+    # decides the profile - awg31_tools_support and awg31_module_support (step 3)
+    # - not the kernel version.
+    # We read AWG_PKG_MGR rather than /etc/os-release: bats and
+    # update-client-tables.sh call the function in isolation, and the source of
+    # the decision has to be one and explicit. An empty value = apt behaviour, so
+    # all existing tests pass unchanged.
+    if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+        return 0
+    fi
     local kver="${1:-$(uname -r)}" kmaj kmin
     local min_maj=6 min_min=7
     if [[ "$kver" =~ ^([0-9]+)\.([0-9]+) ]]; then
@@ -2410,6 +2427,29 @@ _awg31_module_probe() (
     exit 0
 )
 
+# _awg31_pkg_family : apt or dnf on this host, empty when the family is unknown.
+# The installer decides the same thing through _awg_pkg_family, but this library
+# runs from manage_amneziawg.sh, where step 0 never executed and the AWG_PKG_MGR
+# marker was never set - so the family is resolved here: first OS_ID (the manage
+# script reads it out of awgsetup_cfg.init, the record made at install time), then
+# /etc/os-release. The name is deliberately different: the library copy must not
+# overwrite the installer's own function when the installer sources this library
+# at step 5.
+_awg31_pkg_family() {
+    local id="${OS_ID:-}"
+    if [[ -z "$id" && -r /etc/os-release ]]; then
+        # shellcheck source=/dev/null disable=SC1091
+        id=$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")
+    fi
+    case "$id" in
+        ubuntu|debian) printf 'apt' ;;
+        # centos means CentOS Stream: both Stream and the dead CentOS Linux
+        # report ID=centos; CentOS Linux 7 and 8 is supported by nobody.
+        fedora|centos|almalinux|rocky|rhel) printf 'dnf' ;;
+        *) printf '' ;;
+    esac
+}
+
 # awg31_restore_blocker : pass when the third line will come up on this host;
 # otherwise a reason CODE. Success is an EXPLICIT word, not silence: the empty
 # answer of a killed subprocess must not read as a pass.
@@ -2421,8 +2461,17 @@ _awg31_module_probe() (
 # and the module probe decide; the arm code stays with 32-bit ARM and
 # aarch64_be. The function body must match the RU twin byte for byte
 # (test_awg31_restore_environment.bats), so the notes live here.
+# 🔴 The 6.7 threshold inside _kernel_supports_awg3 is an apt-path rule: it is
+# about HOW the module gets built, not about whether the third line is possible.
+# On RPM the module arrives from COPR already built for the family, so EL9 with a
+# 5.14 kernel would have been refused a 3.1 restore on a server whose module does
+# understand the third line. The AWG_PKG_MGR marker is set by the installer at
+# step 0, but restore is called from manage_amneziawg.sh, where step 0 never ran
+# - so here the family is resolved from /etc/os-release (see _awg31_pkg_family).
+# The local declaration keeps that guess inside the function: the caller's
+# environment must not see it.
 awg31_restore_blocker() {
-    local arch kver
+    local arch kver AWG_PKG_MGR="${AWG_PKG_MGR:-}"
     arch=$(_awg31_host_arch)
     arch="${arch//[[:space:]]/}"
     kver=$(uname -r)
@@ -2432,6 +2481,7 @@ awg31_restore_blocker() {
         arm*|aarch64*) printf 'arm'; return 0 ;;
         *) printf 'arch_unsupported'; return 0 ;;
     esac
+    [[ -n "$AWG_PKG_MGR" ]] || AWG_PKG_MGR=$(_awg31_pkg_family)
     _kernel_supports_awg3 "$kver" || { printf 'kernel'; return 0; }
     awg31_tools_support || { printf 'tools_old'; return 0; }
     awg31_module_support

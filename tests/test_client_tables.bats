@@ -609,6 +609,104 @@ EOF
     grep -q '| 6.6 | 2.0, код `kernel` | 2.0, код `arm` |' "$TMP/ADVANCED.md"
 }
 
+@test "an RPM platform with a below-threshold kernel is measured on the RPM path" {
+    # CentOS Stream 9 и AlmaLinux 9: dnf, штатное ядро 5.14. Пока сборщик не
+    # передавал семейство проверке шага 0, обе строки несли 2.0 с кодом kernel -
+    # apt-правило про способ сборки модуля, которое установщик на RPM не применяет.
+    run _write
+    [ "$status" -eq 0 ]
+    grep -qF '| CentOS Stream 9 | 5.14 | 3.1 |' "$TMP/ADVANCED.md"
+    grep -qF '| AlmaLinux 9 | 5.14 | 3.1 |' "$TMP/ADVANCED.md"
+    grep -qF '| CentOS Stream 9 | 5.14 | 3.1 |' "$TMP/ADVANCED.en.md"
+    grep -qF '| AlmaLinux 9 | 5.14 | 3.1 |' "$TMP/ADVANCED.en.md"
+}
+
+@test "no RPM platform in the host table carries the apt kernel code" {
+    # Инвариант по всей таблице, а не по двум строкам: код kernel - это ответ
+    # порога 6.7, а порог живёт на apt-пути. Строка dnf-платформы с этим кодом
+    # значит, что семейство до проверки шага 0 не дошло.
+    run _write
+    [ "$status" -eq 0 ]
+    python3 - "$TMP" <<'PY'
+import io, json, re, sys
+root = sys.argv[1]
+m = json.load(io.open(root + '/docs/support-matrix.json', encoding='utf-8'))
+labels = {k: v['label'] for k, v in m['display'].items() if k != '$comment'}
+bad = []
+for doc in ('ADVANCED.md', 'ADVANCED.en.md'):
+    body = io.open(root + '/' + doc, encoding='utf-8', newline='').read()
+    seg = body.split('<!-- hosts:begin -->')[1].split('<!-- hosts:end -->')[0]
+    rows = {name: (kv, x86) for name, kv, x86, _arm
+            in re.findall(r'^\| (.+?) \| (\d+\.\d+) \| ([^|]+?) \| ([^|]+?) \|$', seg, re.M)}
+    for p in m['platforms']:
+        if p.get('pkg_mgr') != 'dnf' or p.get('lifecycle') == 'unreleased':
+            continue
+        name = '%s %s' % (labels[p['os']], p['version'])
+        if name not in rows:
+            bad.append('%s: нет строки %s' % (doc, name))
+            continue
+        kv, x86 = rows[name]
+        if 'kernel' in x86:
+            bad.append('%s: %s (ядро %s) несёт %s' % (doc, name, kv, x86))
+if bad:
+    sys.exit('\n'.join(bad))
+PY
+}
+
+@test "the host cells follow pkg_mgr from the matrix, not a second guess" {
+    # Сборщик не знает, где модуль собирается под ядро: он спрашивает матрицу.
+    # Проверяется в обе стороны - иначе ветка «RPM всегда 3.1» прошла бы тест,
+    # перечеркнув правило для apt.
+    _json support-matrix.json 'p = [x for x in d["platforms"] if x["id"] == "debian-12"][0]; p["pkg_mgr"] = "dnf"'
+    run _write
+    [ "$status" -eq 0 ]
+    grep -qF '| Debian 12 | 6.1 | 3.1 |' "$TMP/ADVANCED.md"
+    _json support-matrix.json 'p = [x for x in d["platforms"] if x["id"] == "debian-12"][0]; p["pkg_mgr"] = "apt"'
+    _json support-matrix.json 'p = [x for x in d["platforms"] if x["id"] == "centos-9"][0]; p["pkg_mgr"] = "apt"'
+    run _write
+    [ "$status" -eq 0 ]
+    grep -qF '| Debian 12 | 6.1 | 2.0, код `kernel` |' "$TMP/ADVANCED.md"
+    grep -qF '| CentOS Stream 9 | 5.14 | 2.0, код `kernel` |' "$TMP/ADVANCED.md"
+    grep -qF '| CentOS Stream 9 | 5.14 | 2.0, code `kernel` |' "$TMP/ADVANCED.en.md"
+}
+
+@test "a missing or unknown pkg_mgr is a format error, not a silent apt row" {
+    # Молча принять неизвестное семейство - значит вернуть ту же ложь: платформа,
+    # о которой сборщик не знает, получила бы apt-порог и 2.0 в датированную таблицу.
+    _json support-matrix.json 'p = [x for x in d["platforms"] if x["id"] == "centos-9"][0]; del p["pkg_mgr"]'
+    run _check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"pkg_mgr"* ]]
+    _json support-matrix.json 'p = [x for x in d["platforms"] if x["id"] == "centos-9"][0]; p["pkg_mgr"] = "zypper"'
+    run _check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"pkg_mgr"* ]]
+    _snap
+    run _write
+    [ "$status" -eq 2 ]
+    _unchanged
+}
+
+@test "an installer that stops honouring the RPM bypass is refused by behaviour" {
+    # Сноска обещает, что на RPM порог ядра не применяется. Снятие обхода в
+    # установщике должно ронять проверку, а не тихо менять строки EL9 на 2.0.
+    _sub install_amneziawg.sh 'if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then' 'if [[ "${AWG_PKG_MGR:-}" == "dnf_off" ]]; then'
+    _sub install_amneziawg_en.sh 'if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then' 'if [[ "${AWG_PKG_MGR:-}" == "dnf_off" ]]; then'
+    run _check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"порог ядра на RPM не применяется"* ]]
+}
+
+@test "the host footnote names the families whose module comes from COPR, both languages" {
+    run _write
+    [ "$status" -eq 0 ]
+    grep -qF 'касается систем, где модуль собирается под ядро' "$TMP/ADVANCED.md"
+    grep -qF 'applies to systems where the module is built for the kernel' "$TMP/ADVANCED.en.md"
+    grep -qF '(Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL)' "$TMP/ADVANCED.md"
+    grep -qF '(Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL)' "$TMP/ADVANCED.en.md"
+}
+
+
 @test "an unreleased platform stays out of the host table" {
     _json support-matrix.json 'p = dict(d["platforms"][0]); p.update(id="ubuntu-99.04", version="99.04", lifecycle="unreleased"); d["platforms"].append(p)'
     run _write

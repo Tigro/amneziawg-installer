@@ -254,14 +254,30 @@ import io, json, sys
 sys.stdout.reconfigure(newline='\n')
 
 d = json.load(io.open(sys.argv[1], encoding='utf-8'))
+
+# Семейства и их подписание берутся из самой матрицы (объект display): ни один
+# скрипт не держит свой список семейств, который молча устаревает при добавлении
+# RPM-ветки.
+disp = d.get('display')
+if not isinstance(disp, dict):
+    sys.exit('в %s нет объекта display: матрица не говорит, как подписывать семейства'
+             % sys.argv[1])
+FAMILIES = {k: v for k, v in disp.items() if k != '$comment'}
+if not FAMILIES:
+    sys.exit('display в %s пуст: семейств нет, проверять нечего' % sys.argv[1])
+for _k, _v in FAMILIES.items():
+    if not isinstance(_v, dict) or not isinstance(_v.get('docs_token'), str) \
+            or '%s' not in _v['docs_token']:
+        sys.exit('display.%s: docs_token должен быть строкой с %%s' % _k)
+
 for p in d['platforms']:
     # Неизвестное семейство иначе стало бы токеном вида "Debian 41" и молча
     # проверялось бы как Debian.
-    if p['os'] not in ('ubuntu', 'debian'):
-        sys.exit('неизвестный os %r у платформы %r' % (p['os'], p.get('id')))
+    if p.get('os') not in FAMILIES:
+        sys.exit('неизвестный os %r у платформы %r' % (p.get('os'), p.get('id')))
     if not isinstance(p.get('version'), str) or not p['version'].strip():
         sys.exit('version у %r не непустая строка: %r' % (p.get('id'), p.get('version')))
-    print(p['version'] if p['os'] == 'ubuntu' else 'Debian %s' % p['version'])
+    print(FAMILIES[p['os']]['docs_token'] % p['version'])
 PYEOF
 )"; then
         _bad "не удалось вывести набор ОС из $MATRIX_FILE (см. ошибку выше)"
@@ -325,6 +341,21 @@ except Exception as exc:
 if not isinstance(platforms, list):
     die_schema('platforms не список')
 
+# Семейства берутся из матрицы же (объект display) - см. проверку 4 выше. Свой
+# список ('ubuntu', 'debian') здесь протух бы в тот же день, что и матрица.
+disp = d.get('display')
+if not isinstance(disp, dict):
+    die_schema('нет объекта display: матрица не говорит, как подписывать семейства')
+FAMILIES = {k for k in disp if k != '$comment'}
+if not FAMILIES:
+    die_schema('display пуст: семейств нет')
+for fam in FAMILIES:
+    ent = disp[fam]
+    if not isinstance(ent, dict) or not isinstance(ent.get('label'), str) or not ent['label'].strip():
+        die_schema('display.%s: label должен быть непустой строкой' % fam)
+    if not isinstance(ent.get('docs_token'), str) or '%s' not in ent['docs_token']:
+        die_schema('display.%s: docs_token должен быть строкой с %%s' % fam)
+
 today = datetime.date.today()
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
@@ -352,8 +383,8 @@ for p in platforms:
     for req in ('id', 'os', 'version', 'released', 'lifecycle', 'project_policy'):
         if req not in p:
             die_schema('%s: нет поля %s' % (pid, req))
-    if p['os'] not in ('ubuntu', 'debian'):
-        die_schema('%s: неизвестный os %r' % (pid, p['os']))
+    if p['os'] not in FAMILIES:
+        die_schema('%s: неизвестный os %r (семейства перечислены в display)' % (pid, p['os']))
     if p['project_policy'] not in ('default', 'allowed', 'discouraged'):
         die_schema('%s: неизвестный project_policy %r' % (pid, p['project_policy']))
     for f in ('id', 'version'):
@@ -361,6 +392,67 @@ for p in platforms:
         # в любом файле: проверка полноты матрицы стала бы тавтологией.
         if not isinstance(p[f], str) or not p[f].strip():
             die_schema('%s: %s должно быть непустой строкой, а не %r' % (pid, f, p[f]))
+    # Способ установки. Это не украшение: от pkg_mgr зависит, ставит ли установщик
+    # UFW или firewalld, от repo_method - COPR он включает командой copr enable или
+    # пишет .repo-файл, от module_package - какой пакет несёт модуль. Литералы
+    # перечислены в invariant'ах матрицы, здесь они проверяются.
+    pm = p.get('pkg_mgr')
+    if pm not in ('apt', 'dnf'):
+        die_schema("%s: pkg_mgr %r - должно быть apt или dnf" % (pid, pm))
+    rm = p.get('repo_method')
+    if rm not in ('ppa', 'copr-enable', 'copr-repo-file'):
+        die_schema("%s: repo_method %r - неизвестный способ репозитория" % (pid, rm))
+    if not isinstance(p.get('module_package'), str) or not p['module_package'].strip():
+        die_schema('%s: module_package должен быть непустой строкой' % pid)
+    fw = p.get('firewall')
+    if fw not in ('ufw', 'firewalld'):
+        die_schema("%s: firewall %r - должно быть ufw или firewalld" % (pid, fw))
+    aux = p.get('aux_repos')
+    if not isinstance(aux, list) or not all(isinstance(x, str) and x.strip() for x in aux):
+        die_schema('%s: aux_repos должен быть списком непустых строк' % pid)
+    suite, chroot = p.get('ppa_suite'), p.get('copr_chroot')
+    if pm == 'apt':
+        if rm != 'ppa':
+            die_schema('%s: на apt репозиторий подключают как ppa, а записано %r' % (pid, rm))
+        if not isinstance(suite, str) or not suite.strip():
+            die_schema('%s: apt-платформе нужен ppa_suite' % pid)
+        if chroot is not None:
+            die_schema('%s: apt-платформе нечего делать в copr_chroot (%r)' % (pid, chroot))
+        if aux:
+            die_schema('%s: на apt внешних репозиториев installer не включает, а записано %r'
+                       % (pid, aux))
+        if fw != 'ufw':
+            die_schema('%s: на apt установщик ведёт ufw, а записано %r' % (pid, fw))
+    else:
+        if rm not in ('copr-enable', 'copr-repo-file'):
+            die_schema('%s: на dnf COPR включают командой или .repo-файлом, а записано %r'
+                       % (pid, rm))
+        if not isinstance(chroot, str) or not chroot.strip():
+            die_schema('%s: dnf-платформе нужен copr_chroot' % pid)
+        if suite is not None:
+            die_schema('%s: dnf-платформе нечего делать в ppa_suite (%r)' % (pid, suite))
+        if aux and aux != ['epel']:
+            die_schema('%s: из внешних репозиториев installer включает только epel, а %r'
+                       % (pid, aux))
+        if fw != 'firewalld':
+            die_schema('%s: на dnf установщик ведёт firewalld, а записано %r' % (pid, fw))
+        # Fedora и Enterprise Linux берут модуль из РАЗНЫХ пакетов COPR, и chroot
+        # решает, какой из них там вообще лежит: akmod-amneziawg собирается только
+        # для fedora-*, kmod-amneziawg - только для centos-stream-* и rhel-*.
+        if p['os'] == 'fedora':
+            want_mod, want_chroot = 'akmod-amneziawg', 'fedora-%s' % p['version']
+        elif p['os'] == 'centos':
+            want_mod, want_chroot = 'kmod-amneziawg', 'centos-stream-%s' % p['version']
+        elif p['os'] in ('almalinux', 'rocky', 'rhel'):
+            want_mod, want_chroot = 'kmod-amneziawg', 'rhel-%s' % p['version']
+        else:
+            die_schema("%s: семейство %r установщик по dnf не ведёт" % (pid, p['os']))
+        if p['module_package'] != want_mod:
+            die_schema("%s: module_package %r, а в chroot %s лежит %s"
+                       % (pid, p['module_package'], chroot, want_mod))
+        if chroot != want_chroot:
+            die_schema("%s: copr_chroot %r, а для %s %s это %s"
+                       % (pid, chroot, p['os'], p['version'], want_chroot))
     ids.append(p['id'])
     pairs_ov.append((p['os'], p['version']))
     rel = as_date(p['released'], 'released', pid)
@@ -384,8 +476,16 @@ if len(pairs_ov) != len(set(pairs_ov)):
     die_schema('пара (os, version) не уникальна')
 # Обход по НАЙДЕННЫМ ключам не может обнаружить отсутствующее семейство:
 # если ни одна Ubuntu не помечена default, словарь просто не содержит ключа,
-# и цикл по нему молчит. Идём по известному списку семейств.
-for os_name in ('ubuntu', 'debian'):
+# и цикл по нему молчит. Идём по списку семейств, которые обязаны его иметь, -
+# он тоже в матрице (project_policy.default_required): RPM-семейства поддержаны
+# и протестированы, но рекомендация «берите это» для них не пишется, и требовать
+# от них default значило бы заставлять матрицу врать.
+required = d.get('project_policy', {}).get('default_required') if isinstance(d.get('project_policy'), dict) else None
+if not isinstance(required, list) or not all(isinstance(x, str) and x.strip() for x in required):
+    die_schema('project_policy.default_required должен быть списком имён семейств')
+for os_name in required:
+    if os_name not in FAMILIES:
+        die_schema('default_required называет семейство %r, которого нет в display' % os_name)
     n = defaults.get(os_name, 0)
     if n != 1:
         die_schema('у %s ровно один default быть должен, а их %d' % (os_name, n))

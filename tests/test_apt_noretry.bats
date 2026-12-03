@@ -31,6 +31,8 @@ setup() {
     mkdir -p "$STUBS" "$TMPD/apt.conf.d"
     WARNED="$TMPD/warned"
     DIED="$TMPD/died"
+    # The RPM gate is opt-in per test; never inherit it from a previous one.
+    unset AWG_RPM_ON
 }
 
 teardown() {
@@ -49,6 +51,11 @@ EOF
 }
 
 # Runs enable (and optionally disable) from installer $1 in a subshell.
+# The stubs have to cover every symbol the extracted function may call: bash -c
+# inherits none of the installer. _rpm_on is the RPM gate added with dnf support -
+# unset it means "not an RPM host", so the apt path runs as before; AWG_RPM_ON=0
+# switches the gate on. An unstubbed call would print "command not found" into the
+# captured output and spoil the exact comparisons below.
 run_guard() {
     local inst="$1" action="$2"
     run bash -c '
@@ -56,7 +63,9 @@ run_guard() {
         PATH="'"$STUBS"':$PATH"
         log() { :; }
         log_warn() { printf "%s\n" "$*" >> "'"$WARNED"'"; }
+        log_debug() { :; }
         die() { printf "%s\n" "$*" >> "'"$DIED"'"; exit 1; }
+        _rpm_on() { return "${AWG_RPM_ON:-1}"; }
         APT_NORETRY_CONF="'"$TMPD"'/apt.conf.d/99zz-amneziawg-installer-noretries"
         _apt_noretry_set=0
         eval "$(awk -v f=_apt_noretry_enable '\''$0 ~ "^" f "\\(\\) \\{" {p=1} p {print} p && /^\}$/ {exit}'\'' "'"$inst"'")"
@@ -246,6 +255,7 @@ CONF() { echo "$TMPD/apt.conf.d/99zz-amneziawg-installer-noretries"; }
             PATH="'"$STUBS"':$PATH"
             TMPDIR="'"$TMPD"'"
             log() { :; }; log_warn() { :; }; die() { echo died; exit 1; }
+            log_debug() { :; }; _rpm_on() { return "${AWG_RPM_ON:-1}"; }
             APT_NORETRY_CONF="'"$TMPD"'/apt.conf.d/99zz-amneziawg-installer-noretries"
             _apt_noretry_set=0; _install_cleaned=0; _install_temp_files=()
             for fn in _apt_noretry_enable _apt_noretry_disable _install_cleanup; do
@@ -365,5 +375,33 @@ _run_uninstall() {
         [ "$status" -eq 0 ]
         run grep -sc 'Acquire::Retries' "$TMPD/uninst-warn"
         [ "$output" = "0" ] || [ -z "$output" ]
+    done
+}
+
+@test "apt-noretry: the RPM gate is part of the guard in both installers" {
+    # Structural: the functional test below cannot tell a deleted gate from a
+    # gate that merely stopped firing on this machine.
+    for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
+        extract_func "$f" _apt_noretry_enable | grep -q '^    if _rpm_on; then'
+    done
+}
+
+@test "apt-noretry: on an RPM host nothing is written and nothing is claimed" {
+    # CVE-2026-109518 is an apt bug. dnf neither reads /etc/apt/apt.conf.d nor
+    # honours Acquire::Retries, so on Fedora and EL the guard must leave no file
+    # behind, must not say the CVE warning, and must not raise the flag - raising
+    # it would make the exit cleanup promise a delete of a file that never existed.
+    stub_apt_config "R='0'"
+    for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
+        rm -f "$(CONF)" "$WARNED" "$DIED"
+        export AWG_RPM_ON=0
+        run_guard "$f" '_apt_noretry_enable; _apt_noretry_disable; echo "set=$_apt_noretry_set"'
+        [ "$status" -eq 0 ]
+        # Exactly this and nothing else: an unstubbed call would add its own line.
+        [ "$output" = "set=0" ]
+        [ ! -e "$(CONF)" ]
+        [ "$(ls -A "$TMPD/apt.conf.d" | wc -l)" -eq 0 ]
+        [ ! -e "$WARNED" ]
+        [ ! -e "$DIED" ]
     done
 }

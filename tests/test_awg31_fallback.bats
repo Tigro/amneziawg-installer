@@ -394,8 +394,14 @@ _s3() {
         echo 'sleep() { :; }'
         echo 'SCRIPT_VERSION="0.0.0-test"'
         echo 'AWG31_POST_OK=0'
-        grep -E '^AWG31_FALLBACK_(PRE|POST)_CODES=' "$s"
-        for fn in _awg31_host_arch _awg31_blocker_message _awg31_code_in _awg31_fallback_reason _awg31_announce_fallback _awg31_post_fallback_allowed _awg31_post_fallback _awg31_existing_refusal _awg20_candidate_stale_die _awg31_step3_gate step3_check_module; do
+        # The family is pinned, never resolved: the refusal text names the commands
+        # of one family (dkms on apt, rpm on EL), and left alone _rpm_on would read
+        # /etc/os-release of the build machine - the same case would then check
+        # different advice on an Ubuntu runner and on an RPM box. Always non-empty,
+        # so the resolver and _os_vars_fill are not reached either.
+        echo 'export AWG_PKG_MGR="${AWG_PKG_MGR-apt}"'
+        grep -E '^AWG31_FALLBACK_(PRE|POST)_CODES=|^AWG_RPM_(MODULE_FEDORA|MODULE_EL)=' "$s"
+        for fn in _awg31_host_arch _awg31_blocker_message _awg31_code_in _awg31_fallback_reason _awg31_announce_fallback _awg31_post_fallback_allowed _awg31_post_fallback _awg31_existing_refusal _awg20_candidate_stale_die _rpm_on _rpm_module_pkg _awg_module_probe_hint _awg31_step3_gate step3_check_module; do
             func_from "$s" "$fn"
         done
         echo 'awg31_environment_blocker() { echo "$1" >> "$GATE_LOG"; printf "%s" "${BLOCKER_CODE-}"; return ${GATE_RC:-0}; }'
@@ -490,6 +496,21 @@ _s3() {
         [[ "$output" != *"--only-upgrade amneziawg-tools"* ]] || { echo "$s: stale swallowed by the tools advice: $output"; return 1; }
         ! grep -q '^SAVE' "$EVLOG" || { echo "$s: written despite the stale probe"; return 1; }
         ! grep -qx 4 "$STATE_LOG" || { echo "$s: state advanced"; return 1; }
+    done
+}
+
+@test "step 3: the same advice names the package where dkms cannot help, both twins" {
+    # The RPM half of the rule above. There the module comes from the COPR package,
+    # dkms is not installed at all, and advice to run `dkms status` sends the reader
+    # after a command the box does not have. Same blocker, same failed probe - only
+    # the family differs, so the family has to be declared, not read off the runner.
+    local s
+    for s in "$INSTALL_RU" "$INSTALL_EN"; do
+        AWG_PKG_MGR=dnf BLOCKER_CODE="module_probe_failed" PROBE_RC=1 \
+            AWG_PROTOCOL=3.1 AWG_PROTOCOL_SOURCE=default AWG_INSTALL_STATE_AT_START=0 _s3 "$s"
+        [ "$status" -eq 1 ] && [[ "$output" == *"DIE:"* ]] || { echo "$s: $output"; return 1; }
+        [[ "$output" == *"rpm -q "* ]] || { echo "$s: not sent to rpm: $output"; return 1; }
+        [[ "$output" != *"dkms status"* ]] || { echo "$s: still sent to dkms: $output"; return 1; }
     done
 }
 

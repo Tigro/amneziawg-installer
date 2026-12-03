@@ -1911,6 +1911,20 @@ _kernel_supports_awg3() {
     # Возвращает 0, если версия ядра >= 6.7 - там модуль берём из PPA как есть.
     # Возвращает 1, если ядро старее 6.7 - там профиль 2.0, а модуль собирается из
     # пинового тега (_install_pinned_awg2_module).
+    #
+    # 🔴 На RPM-пути проверка НЕ применяется, и это не поблажка, а другой смысл.
+    # Порог 6.7 - про СПОСОБ сборки модуля: на PPA/DKMS ниже 6.7 ставился 3.0-код,
+    # и установщик сознательно уходил на пиновый 2.0. Здесь модуль не собирается
+    # вовсе: kmod-amneziawg из COPR несёт одну и ту же версию на EL9 с ядром 5.14 и
+    # на Fedora с ядром 7.x, а EL9 с 5.14 по этому порогу получил бы 2.0 на модуле,
+    # который третью линию понимает. Профиль на RPM решает проба: awg31_tools_support
+    # и awg31_module_support (шаг 3), а не версия ядра.
+    # Читаем AWG_PKG_MGR, а не /etc/os-release: bats и update-client-tables.sh
+    # вызывают функцию изолированно, и источник решения должен быть один и явный.
+    # Пустое значение = apt-поведение, поэтому все прежние тесты проходят без изменений.
+    if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+        return 0
+    fi
     # ⚠️ Имя историческое, читать его буквально НЕЛЬЗЯ. Порог 6.7 появился 30-31 jul
     # 2026: 3.0-код звал nla_put_uint, которой до mainline v6.7 не было, и на 6.1
     # (Debian 12) сборка падала с 'implicit declaration of nla_put_uint'. 31 jul
@@ -2352,6 +2366,28 @@ _awg31_module_probe() (
     exit 0
 )
 
+# _awg31_pkg_family : apt или dnf на этом хосте, пусто - семейство неизвестно.
+# Установщик решает то же через _awg_pkg_family, но эта библиотека работает из
+# manage_amneziawg.sh, где шаг 0 не выполнялся и маркер AWG_PKG_MGR не выставлен,
+# - берём семейство отсюда: сначала OS_ID (его manage поднимает из awgsetup_cfg.init,
+# это запись времен установки), затем /etc/os-release. Имя отдельное именно
+# поэтому: библиотечная копия не должна затирать функцию установщика, когда
+# установщик подключает эту библиотеку на шаге 5.
+_awg31_pkg_family() {
+    local id="${OS_ID:-}"
+    if [[ -z "$id" && -r /etc/os-release ]]; then
+        # shellcheck source=/dev/null disable=SC1091
+        id=$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")
+    fi
+    case "$id" in
+        ubuntu|debian) printf 'apt' ;;
+        # centos - это CentOS Stream: и Stream, и мёртвый CentOS Linux дают
+        # ID=centos; CentOS Linux 7 и 8 не поддерживает никто.
+        fedora|centos|almalinux|rocky|rhel) printf 'dnf' ;;
+        *) printf '' ;;
+    esac
+}
+
 # awg31_restore_blocker : pass, если на этом хосте третья линия поднимется;
 # иначе КОД причины. Успех - ЯВНОЕ слово, а не пустота: пустой ответ убитого
 # подпроцесса не должен читаться как разрешение.
@@ -2362,8 +2398,16 @@ _awg31_module_probe() (
 # гейте установщика: дальше решают ядро и проба модуля; код arm остаётся у
 # 32-битного ARM и aarch64_be. Тело функции в RU и EN обязано совпадать
 # побайтно (test_awg31_restore_environment.bats), поэтому пояснения - здесь.
+# 🔴 Порог 6.7 внутри _kernel_supports_awg3 - правило apt-пути, он про СПОСОБ
+# сборки модуля, а не про возможность третьей линии. На RPM модуль приезжает из
+# COPR уже собранным под семейство: EL9 с ядром 5.14 по этому порогу получил бы
+# отказ восстанавливать резервную копию 3.1 на сервере, чей модуль третью линию
+# понимает. Маркер AWG_PKG_MGR выставляет установщик на шаге 0, но restore
+# вызывается из manage_amneziawg.sh, где шага 0 не было, - поэтому здесь семейство
+# добирается из /etc/os-release (см. _awg31_pkg_family). Локальное объявление
+# держит догадку внутри функции: вызывающий процесс не должен её увидеть.
 awg31_restore_blocker() {
-    local arch kver
+    local arch kver AWG_PKG_MGR="${AWG_PKG_MGR:-}"
     arch=$(_awg31_host_arch)
     arch="${arch//[[:space:]]/}"
     kver=$(uname -r)
@@ -2373,6 +2417,7 @@ awg31_restore_blocker() {
         arm*|aarch64*) printf 'arm'; return 0 ;;
         *) printf 'arch_unsupported'; return 0 ;;
     esac
+    [[ -n "$AWG_PKG_MGR" ]] || AWG_PKG_MGR=$(_awg31_pkg_family)
     _kernel_supports_awg3 "$kver" || { printf 'kernel'; return 0; }
     awg31_tools_support || { printf 'tools_old'; return 0; }
     awg31_module_support

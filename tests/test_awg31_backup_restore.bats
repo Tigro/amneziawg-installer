@@ -175,6 +175,7 @@ export AWG_H4='100000000-800000000'
 export AWG_APPLY_MODE='syncconf'
 export AWG_ENDPOINT='203.0.113.5'
 CONF
+    _family_set apt
     SC="$A/awg0.conf"
     _write_conf ""
     MOCK_ARGS=(--conf-dir="$A" --server-conf="$SC")
@@ -227,6 +228,19 @@ _make_20() {
     printf "export AWG_PROTOCOL='2.0'\n" >> "$A/awgsetup_cfg.init"
     _write_conf ""
     rm -f "$A/server_hpk.key"
+}
+
+_family_set() {
+    # _family_set <apt|dnf> : which package family this sandbox host runs. The
+    # marker goes into the environment, which is the first thing the library
+    # reads: restore checks the environment BEFORE the live config is sourced
+    # (the candidate comes from the archive, and a refusal must not have touched
+    # anything), so writing the marker into awgsetup_cfg.init would be read too
+    # late. Without the marker the family falls back to /etc/os-release, i.e. to
+    # the machine the suite runs on - and the 6.7 threshold is an apt/PPA rule, so
+    # on an RPM build host the kernel case would measure the RPM rule instead of
+    # the one it names.
+    export AWG_PKG_MGR="$1"
 }
 
 _lib_for() {
@@ -934,6 +948,29 @@ _r_env_arm64_ok() {
 @test "restore of a 3.1 backup is refused before stop on a kernel older than 6.7" { _both _r_env_kernel; }
 @test "restore of a 3.1 backup is refused before stop on 32-bit ARM" { _both _r_env_arm; }
 @test "restore of a 3.1 backup goes through on 64-bit ARM (v6.2.0)" { _both _r_env_arm64_ok; }
+
+# An EL9 host: dnf, the module arrives from COPR already built for the family, and
+# the stock kernel is 5.14. The 6.7 threshold is an apt/PPA rule about HOW the
+# module gets built, so it must not refuse this restore - the module on that host
+# does understand the third line, and a refusal would leave the operator with a
+# backup they cannot use on the machine it came from.
+_r_env_el9_kernel_ok() {
+    local s="$1" b
+    _family_set dnf
+    _make_31 "$K1"
+    b=$(_backup "$s")
+    _make_31 "$K2"
+    printf '5.14.0-427.44.1.el9_4.x86_64\n' > "$TEST_DIR/kver"
+    _m "$s" restore "$b"
+    _ok
+    grep -qxF "HeaderProtectionKey = $K1" "$SC"
+}
+@test "restore of a 3.1 backup goes through on an RPM host with a 5.14 kernel" { _both _r_env_el9_kernel_ok; }
+
+# The same EL9 host still refuses when the host facts say no: the family bypasses
+# the kernel threshold, not the architecture and not the probes.
+_r_env_el9_arm() { _family_set dnf; _r_env_refused "$1" arch armhf ARM; }
+@test "restore on an RPM host still refuses 32-bit ARM" { _both _r_env_el9_arm; }
 
 _r_env_probe_clean() {
     local s="$1" b
