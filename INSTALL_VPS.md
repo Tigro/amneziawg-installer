@@ -62,9 +62,9 @@ sudo bash ./install_amneziawg_en.sh --protocol=2.0
 
 On kernels older than 6.7 (a stock Debian 12) and on 32-bit ARM, the installer installs 2.0 by itself and says why. Where the installed awg tools or the kernel module do not understand 3.1 parameters, it switches to 2.0 if the module accepts the 2.0 set, and otherwise stops and says what to fix (for old tools, the package to upgrade). The final report names the generation on the "Protocol generation" line. Which clients understand 3.1: [client table](ADVANCED.en.md#client-gen-adv); the details of both profiles: [ADVANCED.en.md](ADVANCED.en.md#awg3-fallback-adv).
 
-The script walks through OS detection, base packages, PPA setup, kernel module install (DKMS or ARM prebuilt), UFW firewall, sysctl hardening, Fail2Ban, AmneziaWG service start, and default client config generation. Expect two reboots and 15 to 25 minutes of wall-clock time, mostly bound by `apt` and the kernel module build.
+The script walks through OS detection, base packages, PPA setup, kernel module install (DKMS or ARM prebuilt), UFW firewall, sysctl hardening, Fail2Ban, AmneziaWG service start, and default client config generation. Expect two reboots and 15 to 25 minutes of wall-clock time, mostly bound by `apt` and the kernel module build. On RPM (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL) there is one reboot, after the system update: the COPR module package drops its `.ko` into the tree of the running kernel, so the module step continues without a reboot.
 
-The script is **idempotent and resume-safe**. When it asks "Reboot now? [y/N]", answer `y` (Enter means no, and you reboot by hand). The SSH session drops; wait a minute or two, log in again and run the same command with the same flags: it picks up from where it left off. State lives in `/root/awg/setup_state`. Two reboots are part of the normal flow:
+The script is **idempotent and resume-safe**. When it asks "Reboot now? [y/N]", answer `y` (Enter means no, and you reboot by hand). The SSH session drops; wait a minute or two, log in again and run the same command with the same flags: it picks up from where it left off. State lives in `/root/awg/setup_state`. Two reboots are part of the normal flow on apt, one on RPM (the COPR module package is ready in the same boot):
 
 ```mermaid
 flowchart LR
@@ -172,7 +172,7 @@ wget -O install_amneziawg_en.sh https://github.com/bivlked/amneziawg-installer/r
 sudo bash ./install_amneziawg_en.sh --force
 ```
 
-Set aside a few minutes for this. A reinstall walks the state machine from the top, so the box reboots twice, once after the system-update step and once after the kernel-module step, and you run the same command again after each reboot. Step 1 is replayed in full along the way: package cleanup, sysctl tuning, swap and BBR. The tunnel is down across those reboots, but nothing that clients hold is touched.
+Set aside a few minutes for this. A reinstall walks the state machine from the top, so on apt the box reboots twice, once after the system-update step and once after the kernel-module step, and you run the same command again after each reboot. On RPM the box reboots once, after the system-update step: the module package is ready in the same boot. Step 1 is replayed in full along the way: package cleanup, sysctl tuning, swap and BBR. The tunnel is down across those reboots, but nothing that clients hold is touched.
 
 The `--force` flag (or `AWG_FORCE_REINSTALL=1`) is required when reinstalling over an already-running AmneziaWG service, so an accidental re-run on a healthy box does not destroy state. First-time installs do not need it. Server keys, peer list, and obfuscation parameters survive a reinstall, and so does the protocol generation. Since v5.21.0 the script pair is protected against drift: update one half and forget the other, and the scripts stop with the exact commands to fetch the missing piece, instead of throwing strange errors halfway through.
 

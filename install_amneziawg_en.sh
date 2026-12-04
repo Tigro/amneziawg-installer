@@ -1947,7 +1947,7 @@ _awg31_blocker_message() {
             ;;
         module_line2)
             if (( rpmfix )); then
-                printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module package from the AmneziaWG COPR repository: dnf -y install akmod-amneziawg on Fedora (the akmods service rebuilds it) or dnf -y install kmod-amneziawg on Enterprise Linux, then a reboot (without it the new module does not take effect) and another run of the installer. Or install with --protocol=2.0."
+                printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module package from the AmneziaWG COPR repository: dnf -y install akmod-amneziawg on Fedora (the akmods service rebuilds it) or dnf -y install kmod-amneziawg on Enterprise Linux; afterwards reload the module (sudo rmmod amneziawg && sudo modprobe amneziawg - the server itself needs no reboot while the module is not held by a tunnel) and run the installer again. Or install with --protocol=2.0."
             else
                 printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, then a reboot (the module is rebuilt for your kernel) and another run of the installer. Or install with --protocol=2.0."
             fi
@@ -2121,7 +2121,7 @@ _awg31_existing_refusal() {
             fi ;;
         module_line2)
             if (( rpmfix )); then
-                fix="Upgrade the COPR module package: dnf -y install akmod-amneziawg on Fedora or dnf -y install kmod-amneziawg on Enterprise Linux, reboot and run the installer again."
+                fix="Upgrade the COPR module package: dnf -y install akmod-amneziawg on Fedora or dnf -y install kmod-amneziawg on Enterprise Linux, reload the module (sudo rmmod amneziawg && sudo modprobe amneziawg) and run the installer again."
             else
                 fix="Upgrade the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, reboot and run the installer again."
             fi ;;
@@ -3056,7 +3056,7 @@ _rpm_module_wait() {
             return 0
         fi
         log_warn "The package $(_rpm_module_pkg) is installed, but modinfo has no amneziawg module for kernel $(uname -r)."
-        log_warn "This happens when the kernel was updated and the kmod-amneziawg package has not been rebuilt for the new ABI yet: update the package (sudo dnf upgrade) and reboot."
+        log_warn "This happens when the kernel was updated and the kmod-amneziawg package has not been rebuilt for the new ABI yet: update the package (sudo dnf upgrade -y), rebuild the module tree (sudo depmod -a) and load the module (sudo modprobe amneziawg) - a reboot is only needed when a different kernel is the one set to boot."
         _rpm_secureboot_note
         return 1
     fi
@@ -3125,7 +3125,7 @@ _rpm_repair_module() {
             if _rpm_module_ready; then
                 log "Done: after depmod the module appeared for $(uname -r)."
             else
-                log_error "There is no amneziawg module for kernel $(uname -r), and the module belongs to DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot."
+                log_error "There is no amneziawg module for kernel $(uname -r), and the module belongs to DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo modprobe amneziawg."
                 _rpm_secureboot_note
                 return 1
             fi
@@ -3176,7 +3176,7 @@ _rpm_repair_module() {
         fi
     else
         log_warn "The package $modpkg is installed, but there is no module for $(uname -r) in weak-updates."
-        log_warn "This happens when the kernel was updated and the module package has not been rebuilt for this ABI yet. Update: sudo dnf upgrade -y, then sudo depmod -a && sudo reboot"
+        log_warn "This happens when the kernel was updated and the module package has not been rebuilt for this ABI yet. Update: sudo dnf upgrade -y, then sudo depmod -a && sudo modprobe amneziawg; a reboot is only needed when a different kernel is the one set to boot"
         _rpm_secureboot_note
         return 1
     fi
@@ -8764,6 +8764,11 @@ _ppa_probe_suite() {
 # and there is no DKMS at all.
 # Order: repository -> packages -> module. Repository errors are priced in while
 # nothing is installed yet.
+# There is no reboot after this step, and that is not an oversight: the package drops
+# the .ko into the tree of the running kernel (weak-updates on EL, akmods builds it
+# against the running kernel on Fedora), so step 3 continues in this same boot and
+# checks the module right away. On RPM a reboot is needed in exactly two cases: when a
+# different kernel is the one set to boot, and when Secure Boot wants a MOK key written.
 step2_install_rpm() {
     local foreign modpkg
     # apt packages nearby: amneziawg-dkms carries a second source tree of the module
@@ -8805,10 +8810,10 @@ step2_install_rpm() {
     if [[ -n "$foreign" ]]; then
         _rpm_module_depmod
         if ! _rpm_module_ready; then
-            die "The kernel module is expected from $foreign, but kernel $(uname -r) has no amneziawg module. Look at: dkms status amneziawg (is it built and installed for this kernel?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot. Or remove $foreign (sudo dnf remove $foreign -y) and run the installer again - then the module comes from the COPR package."
+            die "The kernel module is expected from $foreign, but kernel $(uname -r) has no amneziawg module. Look at: dkms status amneziawg (is it built and installed for this kernel?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo modprobe amneziawg. Or remove $foreign (sudo dnf remove $foreign -y) and run the installer again - then the module comes from the COPR package."
         fi
     elif ! _rpm_module_wait; then
-        die "The amneziawg kernel module did not appear for kernel $(uname -r). The package $modpkg is installed, but the kernel does not see it: that happens with Secure Boot turned on (the instructions above), after the kernel was updated ahead of the package, or on an incomplete update. Check: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y, then reboot and run the installer again."
+        die "The amneziawg kernel module did not appear for kernel $(uname -r). The package $modpkg is installed, but the kernel does not see it: that happens with Secure Boot turned on (the instructions above), after the kernel was updated ahead of the package, or on an incomplete update. Check: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y && sudo depmod -a && sudo modprobe amneziawg, then run the installer again - a reboot is only needed when a different kernel is the one set to boot or Secure Boot wants a MOK key enrolled."
     fi
     log "The amneziawg module is ready: $(_rpm_module_info)"
     log "Step 2 completed."

@@ -1887,7 +1887,7 @@ _awg31_blocker_message() {
             ;;
         module_line2)
             if (( rpmfix )); then
-                printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением пакета модуля из COPR-репозитория AmneziaWG: dnf -y install akmod-amneziawg на Fedora (его пересобирает служба akmods) либо dnf -y install kmod-amneziawg на Enterprise Linux, затем перезагрузка (без неё новый модуль не заработает) и повторный запуск установщика. Либо поставьте с --protocol=2.0."
+                printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением пакета модуля из COPR-репозитория AmneziaWG: dnf -y install akmod-amneziawg на Fedora (его пересобирает служба akmods) либо dnf -y install kmod-amneziawg на Enterprise Linux; после этого модуль нужно выгрузить и загрузить заново (sudo rmmod amneziawg && sudo modprobe amneziawg - сам сервер перезагружать не нужно, если модуль не занят туннелем), и запустить установщик снова. Либо поставьте с --protocol=2.0."
             else
                 printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением модуля: apt-get update && apt-get install --only-upgrade amneziawg-dkms, затем перезагрузка (модуль пересобирается под ваше ядро) и повторный запуск установщика. Либо поставьте с --protocol=2.0."
             fi
@@ -2058,7 +2058,7 @@ _awg31_existing_refusal() {
             fi ;;
         module_line2)
             if (( rpmfix )); then
-                fix="Обновите пакет модуля из COPR: dnf -y install akmod-amneziawg на Fedora либо dnf -y install kmod-amneziawg на Enterprise Linux, перезагрузитесь и запустите установщик снова."
+                fix="Обновите пакет модуля из COPR: dnf -y install akmod-amneziawg на Fedora либо dnf -y install kmod-amneziawg на Enterprise Linux, перезагрузите модуль (sudo rmmod amneziawg && sudo modprobe amneziawg) и запустите установщик снова."
             else
                 fix="Обновите модуль: apt-get update && apt-get install --only-upgrade amneziawg-dkms, перезагрузитесь и запустите установщик снова."
             fi ;;
@@ -2971,7 +2971,7 @@ _rpm_module_wait() {
             return 0
         fi
         log_warn "Пакет $(_rpm_module_pkg) стоит, а модуля amneziawg для ядра $(uname -r) в modinfo нет."
-        log_warn "Так бывает, когда ядро обновилось, а пакет kmod-amneziawg ещё не пересобрали под новый ABI: обновите пакет (sudo dnf upgrade) и перезагрузитесь."
+        log_warn "Так бывает, когда ядро обновилось, а пакет kmod-amneziawg ещё не пересобрали под новый ABI: обновите пакет (sudo dnf upgrade -y), перестройте дерево модулей (sudo depmod -a) и загрузите модуль (sudo modprobe amneziawg) - перезагрузка нужна только тогда, когда загружаться будет другое ядро."
         _rpm_secureboot_note
         return 1
     fi
@@ -3039,7 +3039,7 @@ _rpm_repair_module() {
             if _rpm_module_ready; then
                 log "Готово: после depmod модуль появился для $(uname -r)."
             else
-                log_error "Модуля amneziawg для ядра $(uname -r) нет, а модуль принадлежит DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot."
+                log_error "Модуля amneziawg для ядра $(uname -r) нет, а модуль принадлежит DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo modprobe amneziawg."
                 _rpm_secureboot_note
                 return 1
             fi
@@ -3090,7 +3090,7 @@ _rpm_repair_module() {
         fi
     else
         log_warn "Пакет $modpkg стоит, но модуля для $(uname -r) в weak-updates нет."
-        log_warn "Так бывает, когда ядро обновилось, а пакет модуля ещё не пересобран под этот ABI. Обновите: sudo dnf upgrade -y, затем sudo depmod -a && sudo reboot"
+        log_warn "Так бывает, когда ядро обновилось, а пакет модуля ещё не пересобран под этот ABI. Обновите: sudo dnf upgrade -y, затем sudo depmod -a && sudo modprobe amneziawg; перезагрузка понадобится, только если загружаться будет другое ядро"
         _rpm_secureboot_note
         return 1
     fi
@@ -8592,6 +8592,11 @@ _ppa_probe_suite() {
 # ARM не нужны (COPR сам собирает aarch64), DKMS нет вовсе.
 # Порядок: репозиторий -> пакеты -> модуль. Ошибки репозитория дорожатся заранее,
 # пока ничего не установлено.
+# Перезагрузки после этого шага нет, и это не забывчивость: пакет кладёт .ko в дерево
+# работающего ядра (на EL - в weak-updates, на Fedora akmods собирает его под
+# работающее ядро), поэтому шаг 3 продолжается в этой же загрузке и проверяет модуль
+# сразу. На RPM перезагрузка нужна ровно в двух случаях: когда загружаться будет
+# другое ядро и когда Secure Boot требует записать ключ MOK.
 step2_install_rpm() {
     local foreign modpkg
     # apt-пакеты по соседству: amneziawg-dkms несёт второе дерево исходников
@@ -8632,10 +8637,10 @@ step2_install_rpm() {
     if [[ -n "$foreign" ]]; then
         _rpm_module_depmod
         if ! _rpm_module_ready; then
-            die "Модуль ядра ожидается от $foreign, но ядра $(uname -r) модуля amneziawg не имеет. Смотрите: dkms status amneziawg (собран ли он и установлен ли для этого ядра?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot. Или удалите $foreign (sudo dnf remove $foreign -y) и запустите установщик снова - тогда модуль придёт из пакета COPR."
+            die "Модуль ядра ожидается от $foreign, но ядра $(uname -r) модуля amneziawg не имеет. Смотрите: dkms status amneziawg (собран ли он и установлен ли для этого ядра?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo modprobe amneziawg. Или удалите $foreign (sudo dnf remove $foreign -y) и запустите установщик снова - тогда модуль придёт из пакета COPR."
         fi
     elif ! _rpm_module_wait; then
-        die "Модуль ядра amneziawg не появился для ядра $(uname -r). Пакет $modpkg установлен, но ядро его не видит: так бывает при включённом Secure Boot (инструкция выше), после обновления ядра раньше пакета или при неполном обновлении. Проверьте: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y, затем перезагрузитесь и запустите установщик снова."
+        die "Модуль ядра amneziawg не появился для ядра $(uname -r). Пакет $modpkg установлен, но ядро его не видит: так бывает при включённом Secure Boot (инструкция выше), после обновления ядра раньше пакета или при неполном обновлении. Проверьте: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y && sudo depmod -a && sudo modprobe amneziawg, затем запустите установщик снова - перезагрузка нужна, только если загружаться будет другое ядро или Secure Boot требует записи ключа MOK."
     fi
     log "Модуль amneziawg готов: $(_rpm_module_info)"
     log "Шаг 2 завершен."
