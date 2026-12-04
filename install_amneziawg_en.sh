@@ -100,6 +100,7 @@ AWG2_PIN_COMMIT="63ed35de3d3f135b17e8eae0b84949e7700303be"
 # -----------------------------------------------------------------------------
 AWG_PKG_MGR=""          # apt | dnf - set by check_os_version; the whole RPM branch hangs off it
 AWG_EL_MAJOR=""         # 9 | 10 - EL families only (centos, almalinux, rocky, rhel)
+AWG_EL_RELEASE=""       # VERSION_ID as EL writes it ("9.5"): for the log, never for a path
 AWG_COPR_PROJECT="tigro/amneziawg"
 AWG_COPR_REPO_ID="copr:copr.fedorainfracloud.org:tigro:amneziawg"
 AWG_COPR_BASE="https://download.copr.fedorainfracloud.org/results/tigro/amneziawg"
@@ -1007,6 +1008,23 @@ check_os_version() {
     fi
     export OS_ID OS_VERSION OS_CODENAME
 
+    # AlmaLinux, Rocky and RHEL put the minor release in VERSION_ID: "9.5", "10.0".
+    # The whole RPM path lives on the major: OS_VERSION builds the COPR chroot and
+    # the epel-release address, and COPR keeps one chroot per major branch - rhel-9
+    # and rhel-10. There is no publication called rhel-9.5, and dnf reads nothing
+    # from such a baseurl; epel-release-latest-9.5.noarch.rpm is missing for the
+    # same reason. So the minor is stripped here, at the entry point, not later
+    # where it already travelled into a URL. The full release stays in
+    # AWG_EL_RELEASE: step 0 prints it, because a support conversation needs to
+    # know whether the host is on 9.4 or on 9.5. CentOS Stream and Fedora carry no
+    # minor in VERSION_ID, so the normalization changes nothing for them.
+    AWG_EL_RELEASE="$OS_VERSION"
+    if [[ "$OS_ID" == "almalinux" || "$OS_ID" == "rocky" || "$OS_ID" == "rhel" ]]; then
+        OS_VERSION="${OS_VERSION%%.*}"
+    fi
+    [[ "$AWG_EL_RELEASE" != "$OS_VERSION" ]] || AWG_EL_RELEASE=""
+    export AWG_EL_RELEASE
+
     # Supported OS. This is the ONLY case block in the function: the test
     # tests/test_os_support_matrix.bats reads it literally - the branches have to
     # match the families in docs/support-matrix.json, every comparison must be
@@ -1102,13 +1120,20 @@ check_os_version() {
     # same way.
     export OS_LABEL="$os_label"
 
+    # The full release is printed next to the major: "AlmaLinux 9 (9.5)". After the
+    # normalization OS_VERSION carries only the major, while the conversation about
+    # kernels and weak-updates needs the full release - without it step 0 would
+    # have started losing information.
+    local os_ver_note=""
+    [[ -z "$AWG_EL_RELEASE" ]] || os_ver_note=" ($AWG_EL_RELEASE)"
+
     if [[ "$supported" -eq 1 ]]; then
         if [[ -n "$OS_CODENAME" ]]; then
             log "OS: $os_label $OS_VERSION ($OS_CODENAME) — supported"
         else
             # RPM releases have an empty VERSION_CODENAME: Fedora's code names are
             # not in os-release, and EL never had one.
-            log "OS: $os_label $OS_VERSION — supported"
+            log "OS: $os_label $OS_VERSION$os_ver_note — supported"
         fi
         if [[ "$AWG_PKG_MGR" == "dnf" ]]; then
             log "Packages: dnf, the kernel module comes as a package from COPR $AWG_COPR_PROJECT (DKMS is not used)."
@@ -2682,6 +2707,11 @@ _os_vars_fill() {
     OS_VERSION="$(printf '%s\n' "$out" | sed -n 2p)"
     OS_CODENAME="$(printf '%s\n' "$out" | sed -n 3p)"
     [[ -n "$OS_ID" ]] || return 0
+    # The same major as in check_os_version: step 0 does not run for --repair-module,
+    # and the COPR chroot and the epel-release address are built from OS_VERSION here too.
+    if [[ "$OS_ID" == "almalinux" || "$OS_ID" == "rocky" || "$OS_ID" == "rhel" ]]; then
+        OS_VERSION="${OS_VERSION%%.*}"
+    fi
     log_debug "OS_* taken from /etc/os-release: $OS_ID $OS_VERSION"
     return 0
 }
@@ -2707,12 +2737,19 @@ _rpm_on() {
 # AlmaLinux and Rocky ride on rhel-$releasever: COPR publishes the same path for
 # them as for RHEL, because they are ABI-compatible with RHEL, not with their own
 # chroot.
+# The minor is cut from the EL chroot name: COPR keeps one directory per major
+# branch - rhel-9 or rhel-10, there is no rhel-9.5 directory and dnf reads nothing
+# from such a baseurl. OS_VERSION is already normalized by the time we get here,
+# but the cut sits here as a second layer: a state file written by an installer
+# from before this change may carry "9.5", and then the repository would be broken
+# again.
 _rpm_target() {
+    local ver="${OS_VERSION:-}"
     case "${OS_ID:-}" in
-        fedora)           printf '%s' "fedora-${OS_VERSION:-}" ;;
-        centos)           printf '%s' "centos-stream-${OS_VERSION:-}" ;;
-        almalinux|rocky|rhel) printf '%s' "rhel-${OS_VERSION:-}" ;;
-        *)                printf '' ;;
+        fedora)               printf '%s' "fedora-${ver}" ;;
+        centos)               printf '%s' "centos-stream-${ver}" ;;
+        almalinux|rocky|rhel) printf '%s' "rhel-${ver%%.*}" ;;
+        *)                    printf '' ;;
     esac
 }
 
@@ -2738,9 +2775,20 @@ _rpm_repo_write() { # $1 - COPR chroot
     [[ -n "$chroot" ]] || { log_error "Could not determine the COPR chroot for ${OS_ID:-?} ${OS_VERSION:-?}."; return 1; }
     tmp="$(mktemp 2>/dev/null)" || { log_error "Could not create a temporary file for $AWG_COPR_REPO_FILE."; return 1; }
     _install_temp_files+=("$tmp")
-    if ! printf '[%s]\nname=AmneziaWG (COPR %s, %s)\nbaseurl=%s/%s-$basearch/\ntype=rpm-md\nenabled=1\n# skip_if_unavailable - as in the repository COPR itself generates: a COPR that\n# went away must not break dnf update for the user a month after the install. That is\n# exactly why the packages are checked right after the file is written (_rpm_repo_has).\nskip_if_unavailable=True\ngpgcheck=1\ngpgkey=%s/%s-$basearch/repodata/repomd.xml.key\nrepo_gpgcheck=0\nenabled_metadata=1\n' \
-        "$AWG_COPR_REPO_ID" "$AWG_COPR_PROJECT" "$chroot" \
-        "$AWG_COPR_BASE" "$chroot" "$AWG_COPR_BASE" "$chroot" > "$tmp"; then
+    # The file matches, one for one, the block COPR itself issues - both the one
+    # `dnf copr enable` writes and the ready .repo on the project page: same id,
+    # same name line, same key order. Two ways of attaching the repository with two
+    # different files would be a second source of bugs: --diagnostic and the
+    # package-availability check (_rpm_repo_has) refer to the same id either way.
+    # skip_if_unavailable=True is kept on purpose: a COPR that went away must not
+    # break `dnf update` for the user a month after the install, and that is exactly
+    # why the packages are checked right after the file is written (_rpm_repo_has).
+    # $basearch in the file is a dnf variable, not one of this shell: the path stays
+    # in single quotes, otherwise the file would carry the architecture of the
+    # machine where the installer happened to run.
+    if ! printf '[%s]\nname=Copr repo for %s owned by %s\nbaseurl=%s/%s-$basearch/\ntype=rpm-md\nskip_if_unavailable=True\ngpgcheck=1\ngpgkey=%s/pubkey.gpg\nrepo_gpgcheck=0\nenabled=1\nenabled_metadata=1\n' \
+        "$AWG_COPR_REPO_ID" "${AWG_COPR_PROJECT#*/}" "${AWG_COPR_PROJECT%/*}" \
+        "$AWG_COPR_BASE" "$chroot" "$AWG_COPR_BASE" > "$tmp"; then
         log_error "Could not write $AWG_COPR_REPO_FILE (temporary file $tmp)."
         return 1
     fi
