@@ -2812,8 +2812,13 @@ _rpm_module_from_foreign_pkg() {
 # _rpm_pkg_present : 0, если пакет установлен. Аналог _pkg_present для RPM: у dpkg и
 # rpm разные состояния, поэтому единая функция была бы обманом - dpkg различает
 # installed и half-configured, rpm -q отвечает только «установлен ли».
+# Второй запрос (--whatprovides) не для красоты: в RPM есть имена, которых ни один
+# пакет не носит. gnupg2 в Fedora и Enterprise Linux несёт "Provides: gpg = ..."
+# (строка живёт в спеке gnupg2 со времён pgp-tools), поэтому «dnf install gpg»
+# ставит gnupg2 и возвращается нулём, а «rpm -q gpg» отвечает «package gpg is not
+# installed» - строгая проверка объявила бы установленное сломанным.
 _rpm_pkg_present() {
-    rpm -q "$1" >/dev/null 2>&1
+    rpm -q "$1" >/dev/null 2>&1 || rpm -q --whatprovides "$1" >/dev/null 2>&1
 }
 
 # _rpm_install : dnf install с выводом в журнал. Возвращает код dnf.
@@ -7991,7 +7996,15 @@ step1_update_and_optimize() {
 step1_finalize() {
     local critical_before="${1:-}" skip="${2:-}"
 
-    install_packages curl wget gpg sudo
+    # Пакет, дающий gpg, в двух семействах называется по-разному: в apt это gpg, в
+    # RPM - gnupg2. Оставить здесь «gpg» для RPM значило бы умереть на этом же месте:
+    # dnf имя принимает (gnupg2 несёт Provides: gpg) и ставит gnupg2, а проверка
+    # «rpm -q gpg» такого пакета не находит - см. _rpm_pkg_present.
+    if _rpm_on; then
+        install_packages curl wget gnupg2 sudo
+    else
+        install_packages curl wget gpg sudo
+    fi
 
     if [[ "$NO_TWEAKS" -eq 0 ]]; then
         # Оптимизация системы

@@ -2894,8 +2894,13 @@ _rpm_module_from_foreign_pkg() {
 # _pkg_present: dpkg and rpm have different states, so one shared function would
 # be a lie - dpkg tells installed from half-configured, rpm -q only answers
 # "installed or not".
+# The second query (--whatprovides) is not decoration: RPM knows names that no
+# package carries. gnupg2 in Fedora and Enterprise Linux ships "Provides: gpg = ..."
+# (the line has been in the gnupg2 spec since the pgp-tools days), so "dnf install
+# gpg" installs gnupg2 and returns 0, while "rpm -q gpg" answers "package gpg is
+# not installed" - a strict check would call a finished install broken.
 _rpm_pkg_present() {
-    rpm -q "$1" >/dev/null 2>&1
+    rpm -q "$1" >/dev/null 2>&1 || rpm -q --whatprovides "$1" >/dev/null 2>&1
 }
 
 # _rpm_install : dnf install with the output going to the log. Returns the dnf code.
@@ -8150,7 +8155,15 @@ step1_update_and_optimize() {
 step1_finalize() {
     local critical_before="${1:-}" skip="${2:-}"
 
-    install_packages curl wget gpg sudo
+    # The package that provides gpg goes by a different name in the two families:
+    # gpg in apt, gnupg2 in RPM. Leaving "gpg" here for RPM would die on this very
+    # line: dnf accepts the name (gnupg2 ships Provides: gpg) and installs gnupg2,
+    # while the "rpm -q gpg" check finds no such package - see _rpm_pkg_present.
+    if _rpm_on; then
+        install_packages curl wget gnupg2 sudo
+    else
+        install_packages curl wget gpg sudo
+    fi
 
     if [[ "$NO_TWEAKS" -eq 0 ]]; then
         # System optimization

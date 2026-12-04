@@ -458,7 +458,10 @@ line_of() {
         upgrade=$(echo "$live" | grep -n -m1 '|| _die_upgrade_failed' | cut -d: -f1)
         kept=$(echo "$live" | grep -n -m1 '^    _warn_kept_back$' | cut -d: -f1)
         handover=$(echo "$live" | grep -n -m1 '^    step1_finalize "\$critical_before"$' | cut -d: -f1)
-        install=$(echo "$tail" | grep -vE '^[[:space:]]*#' | grep -n -m1 '^    install_packages ' | cut -d: -f1)
+        # The call is allowed to sit inside a branch: step 1 asks the tools of its own
+        # package family (gnupg2 on RPM, gpg on apt), so indentation is not the point -
+        # the point is that the finalizer is the one that installs.
+        install=$(echo "$tail" | grep -vE '^[[:space:]]*#' | grep -n -m1 '^[[:space:]]*install_packages ' | cut -d: -f1)
         [ -n "$upgrade" ] && [ -n "$kept" ] && [ -n "$handover" ] && [ -n "$install" ]
         # After the upgrade, and BEFORE anything that can still add or drop a
         # package: the list has to describe the state right after the upgrade.
