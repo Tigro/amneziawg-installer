@@ -630,7 +630,9 @@ line_of() {
     # defence; the guard is only meaningful next to a reboot it precedes.
     for f in "$(RU_INSTALL)" "$(EN_INSTALL)"; do
         local body verify_count reboot_count
-        body=$(extract_func "$f" step2_install_amnezia)
+        # Comments are not reboots: the RPM branch of step 2 explains there that the
+        # apt branch ends in request_reboot 3, and that prose is not a call.
+        body=$(extract_func "$f" step2_install_amnezia | grep -v '^[[:space:]]*#')
         [ -n "$body" ]
         verify_count=$(echo "$body" | grep -c '_boot_critical_guard')
         reboot_count=$(echo "$body" | grep -c 'request_reboot 3')

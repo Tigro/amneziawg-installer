@@ -8720,6 +8720,13 @@ step2_install_amnezia() {
     # относятся - модуль приходит пакетом из COPR.
     if _rpm_on; then
         step2_install_rpm
+        # Шаг 3 продолжается в этой же загрузке: .ko уже в дереве работающего ядра,
+        # перезагружать нечего. Двинуть счётчик и файл состояния обязан этот код: на
+        # apt это делает request_reboot 3, который перезагружает машину или выходит,
+        # а RPM-ветка возвращается в цикл - без перехода цикл вызывал бы шаг 2
+        # бесконечно (dnf раз в четыре секунды, пока установщик не убьют).
+        update_state 3
+        current_step=3
         return 0
     fi
 
@@ -11542,6 +11549,7 @@ _apt_noretry_enable
 
 while (( current_step < 99 )); do
     log "Выполнение шага $current_step..."
+    prev_step=$current_step
     case $current_step in
         1) step1_update_and_optimize ;;
         2) step2_install_amnezia ;;
@@ -11552,6 +11560,13 @@ while (( current_step < 99 )); do
         7) step7_start_service; current_step=99 ;;
         *) die "Ошибка: Неизвестный шаг $current_step." ;;
     esac
+    # Шаг либо двигает счётчик, либо выводит скрипт из процесса: шаги 1 и 2 на apt
+    # кончаются request_reboot, который перезагружает машину или выходит с кодом 75.
+    # Вернуться в цикл с прежним шагом значит крутить один шаг без конца - именно так
+    # и вело RPM-путь, где шаг 2 не перезагружается и счётчик не двигал.
+    if (( current_step == prev_step )); then
+        die "Шаг $prev_step завершился, а следующий не начат: установщик зациклился. Это его ошибка - сохраните $LOG_FILE и опишите её. Продолжить установку можно, записав следующий шаг в состояние: echo $(( prev_step + 1 )) > $STATE_FILE"
+    fi
 done
 
 if (( current_step == 99 )); then step99_finish; fi

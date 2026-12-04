@@ -31,6 +31,12 @@ _rpm_branch() { # installer
     '
 }
 
+# Code without comment lines. A comment is allowed to name request_reboot while it
+# explains why this code does not call it - only a line the shell runs is a reboot.
+_code() {
+    grep -v '^[[:space:]]*#'
+}
+
 @test 'rpm: step 2 of the RPM path never asks for a reboot, RU and EN' {
     local inst body
     for inst in "$RU" "$EN"; do
@@ -39,7 +45,7 @@ _rpm_branch() { # installer
             echo "$(basename "$inst"): step2_install_rpm was not found"
             return 1
         fi
-        if printf '%s\n' "$body" | grep -q 'request_reboot'; then
+        if printf '%s\n' "$body" | _code | grep -q 'request_reboot'; then
             echo "$(basename "$inst"): the module package is ready in this boot, step 2 must not reboot"
             return 1
         fi
@@ -48,7 +54,7 @@ _rpm_branch() { # installer
             echo "$(basename "$inst"): the RPM branch of step 2 must return to the main loop"
             return 1
         fi
-        if printf '%s\n' "$(_rpm_branch "$inst")" | grep -q 'request_reboot'; then
+        if printf '%s\n' "$(_rpm_branch "$inst")" | _code | grep -q 'request_reboot'; then
             echo "$(basename "$inst"): the RPM branch of step 2 must not reboot either"
             return 1
         fi
@@ -60,7 +66,7 @@ _rpm_branch() { # installer
     for inst in "$RU" "$EN"; do
         for fn in _rpm_module_wait _rpm_repair_module _rpm_module_depmod _rpm_repo_setup \
                   step2_install_rpm step1_update_rpm setup_firewalld _rpm_uninstall_packages; do
-            if _extract "$inst" "$fn" | grep -qE 'request_reboot|^[[:space:]]*reboot[;[:space:]]'; then
+            if _extract "$inst" "$fn" | _code | grep -qE 'request_reboot|^[[:space:]]*reboot[;[:space:]]'; then
                 echo "$(basename "$inst"): $fn must not reboot the server"
                 return 1
             fi

@@ -8895,6 +8895,14 @@ step2_install_amnezia() {
     # packages do not apply to it - the module comes as a package from COPR.
     if _rpm_on; then
         step2_install_rpm
+        # Step 3 continues in this same boot: the .ko already sits in the tree of the
+        # running kernel, there is nothing to reboot for. Moving the counter and the
+        # state file is this code's job - on apt the job belongs to request_reboot 3,
+        # which reboots the machine or leaves the process, while the RPM branch returns
+        # to the main loop. Without the step forward the loop ran step 2 forever, once
+        # every few seconds, until someone killed the installer.
+        update_state 3
+        current_step=3
         return 0
     fi
 
@@ -11742,6 +11750,7 @@ _apt_noretry_enable
 
 while (( current_step < 99 )); do
     log "Executing step $current_step..."
+    prev_step=$current_step
     case $current_step in
         1) step1_update_and_optimize ;;
         2) step2_install_amnezia ;;
@@ -11752,6 +11761,14 @@ while (( current_step < 99 )); do
         7) step7_start_service; current_step=99 ;;
         *) die "Error: Unknown step $current_step." ;;
     esac
+    # A step either moves the counter or takes the script out of the process: on apt
+    # steps 1 and 2 end in request_reboot, which reboots the machine or exits with code
+    # 75. Coming back here with the same step means one step is run over and over -
+    # exactly how the RPM path behaved, where step 2 does not reboot and never moved
+    # the counter.
+    if (( current_step == prev_step )); then
+        die "Step $prev_step finished without selecting the next one: the installer is looping. This is its bug - keep $LOG_FILE and report it. To continue the install, write the next step into the state file: echo $(( prev_step + 1 )) > $STATE_FILE"
+    fi
 done
 
 if (( current_step == 99 )); then step99_finish; fi
