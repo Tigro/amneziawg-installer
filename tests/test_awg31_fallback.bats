@@ -401,7 +401,7 @@ _s3() {
         # so the resolver and _os_vars_fill are not reached either.
         echo 'export AWG_PKG_MGR="${AWG_PKG_MGR-apt}"'
         grep -E '^AWG31_FALLBACK_(PRE|POST)_CODES=|^AWG_RPM_(MODULE_FEDORA|MODULE_EL)=' "$s"
-        for fn in _awg31_host_arch _awg31_blocker_message _awg31_code_in _awg31_fallback_reason _awg31_announce_fallback _awg31_post_fallback_allowed _awg31_post_fallback _awg31_existing_refusal _awg20_candidate_stale_die _rpm_on _rpm_module_pkg _awg_module_probe_hint _awg31_step3_gate step3_check_module; do
+        for fn in _awg31_host_arch _awg31_blocker_message _awg31_code_in _awg31_fallback_reason _awg31_announce_fallback _awg31_post_fallback_allowed _awg31_post_fallback _awg31_existing_refusal _awg20_candidate_stale_die _rpm_on _rpm_module_pkg _rpm_foreign_pkgs _rpm_module_from_foreign_pkg _awg_module_probe_hint _awg31_step3_gate step3_check_module; do
             func_from "$s" "$fn"
         done
         echo 'awg31_environment_blocker() { echo "$1" >> "$GATE_LOG"; printf "%s" "${BLOCKER_CODE-}"; return ${GATE_RC:-0}; }'
@@ -466,6 +466,40 @@ _s3() {
         grep -q '^PROBE' "$EVLOG" || { echo "$s: died before the probe"; return 1; }
         ! grep -q '^SAVE' "$EVLOG" || { echo "$s: written despite the failed probe"; return 1; }
         ! grep -qx 4 "$STATE_LOG" || { echo "$s: state advanced"; return 1; }
+    done
+}
+
+@test "step 3 on RPM: the advice names dnf and never apt, both twins" {
+    # On RPM the tools and the module come from COPR, and there is no apt and no
+    # dkms in the system at all. The family marker is the switch; the _s3 harness
+    # pins it, so the case does not depend on the machine it runs on.
+    local s
+    for s in "$INSTALL_RU" "$INSTALL_EN"; do
+        # Old tools that also refused the 2.0 set - the advice is about the tools.
+        AWG_PROTOCOL=3.1 AWG_PROTOCOL_SOURCE=default AWG_INSTALL_STATE_AT_START=0 BLOCKER_CODE="tools_old" PROBE_RC=1 AWG_PKG_MGR=dnf _s3 "$s"
+        [ "$status" -eq 1 ] && [[ "$output" == *"DIE:"* ]] || { echo "$s: $output"; return 1; }
+        [[ "$output" == *"dnf -y install amneziawg-tools"* ]] || { echo "$s: no dnf tools advice: $output"; return 1; }
+        [[ "$output" != *"apt-get"* ]] || { echo "$s: apt advised on RPM: $output"; return 1; }
+        # No awg command at all - the same family, the other refusal.
+        AWG_PROTOCOL=3.1 AWG_PROTOCOL_SOURCE=default AWG_INSTALL_STATE_AT_START=0 BLOCKER_CODE="tools_old" PROBE_RC=1 AWG_PRESENT=0 AWG_PKG_MGR=dnf _s3 "$s"
+        [ "$status" -eq 1 ] || { echo "$s (no awg): $output"; return 1; }
+        [[ "$output" == *"dnf -y install amneziawg-tools"* ]] || { echo "$s (no awg): no dnf tools advice: $output"; return 1; }
+        [[ "$output" != *"apt-get"* ]] || { echo "$s (no awg): apt advised on RPM: $output"; return 1; }
+        # The refusal for an EXISTING install names the COPR package of each RPM
+        # branch, and does not ask for dpkg, which is not there either.
+        S3_CALL='_awg31_existing_refusal module_line2 0' AWG_PKG_MGR=dnf _s3 "$s"
+        [[ "$output" == *"dnf -y install"* && "$output" == *"akmod-amneziawg"* && "$output" == *"kmod-amneziawg"* ]] \
+            || { echo "$s: the module advice is not the RPM one: $output"; return 1; }
+        [[ "$output" != *"apt-get"* ]] || { echo "$s: apt advised on RPM: $output"; return 1; }
+        S3_CALL='_awg31_existing_refusal arch_unknown 0' AWG_PKG_MGR=dnf _s3 "$s"
+        [[ "$output" == *"rpm -q"* && "$output" != *"dpkg"* ]] \
+            || { echo "$s: the architecture diagnostic is not the RPM one: $output"; return 1; }
+        # The same calls under the apt family keep the PPA commands.
+        AWG_PROTOCOL=3.1 AWG_PROTOCOL_SOURCE=default AWG_INSTALL_STATE_AT_START=0 BLOCKER_CODE="tools_old" PROBE_RC=1 AWG_PKG_MGR=apt _s3 "$s"
+        [[ "$output" == *"--only-upgrade amneziawg-tools"* ]] || { echo "$s (apt): the PPA advice was lost: $output"; return 1; }
+        S3_CALL='_awg31_existing_refusal module_line2 0' AWG_PKG_MGR=apt _s3 "$s"
+        [[ "$output" == *"--only-upgrade amneziawg-dkms"* ]] || { echo "$s (apt): the PPA module advice was lost: $output"; return 1; }
+        [[ "$output" != *"dnf -y install"* ]] || { echo "$s (apt): the RPM advice leaked into the apt text: $output"; return 1; }
     done
 }
 

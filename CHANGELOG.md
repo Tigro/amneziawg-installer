@@ -12,6 +12,14 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- **`amneziawg-dkms` в RPM-системе больше не останавливает установку.** Раньше шаг 2 отказывал, если находил пакеты apt-пути (`amneziawg-dkms`, `amneziawg-kmod-amnezia`), и требовал их удалить. Считаем, что пакет, который кто-то принёс в RPM-систему, поставлен намеренно: установщик предупреждает, оставляет его в покое и не ставит пакет модуля из COPR (`akmod-amneziawg` на Fedora, `kmod-amneziawg` на Enterprise Linux) - два модуля `amneziawg` в одном дереве `depmod` делают порядок загрузки лотереей, а первый уже на месте. Из COPR тогда ставятся только `amneziawg-tools`, репозиторий COPR проверяется на них, а не на модуль, и готовность модуля проверяется без ожидания akmods и weak-updates. Если под работающее ядро DKMS ничего не собрал, установка останавливается и называет выходы: `dkms status amneziawg` с `sudo dkms autoinstall -k $(uname -r)` либо удалить пакет apt-пути и запустить установщик снова - тогда модуль придёт из COPR. На такой машине `--repair-module` не отправляет к `dnf install kmod-amneziawg`, а `--diagnostic` вместо строки «DKMS не используется» спрашивает `dkms status`.
+
+### Исправлено
+
+- **Отказ по среде для 3.1 советует команды своего пакетного семейства.** На RPM (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL) тексты `tools_old` и `module_line2` звали выполнить `apt-get update && apt-get install --only-upgrade amneziawg-tools` и `amneziawg-dkms`, хотя ни apt, ни dkms в этих системах нет: утилиты и модуль приезжают из COPR. Теперь семейство выбирает команды: на apt текст остаётся прежним, на dnf называются `dnf -y install amneziawg-tools` и пакет модуля из COPR - `akmod-amneziawg` на Fedora, `kmod-amneziawg` на Enterprise Linux. Так же исправлены отказ автоотката на шаге 3 без команды `awg`, отказ для уже работающей установки 3.1 и причина отказа `manage restore`; там же, где отказ просит прислать диагностику архитектуры, вместо `dpkg --print-architecture` запрашиваются `uname -m` и `rpm -q amneziawg-tools`. Семейство берётся из маркера `AWG_PKG_MGR`, который установщик выставляет на шаге 0, а `manage` добирает его из записанного при установке `OS_ID` и `/etc/os-release` - из пустого значения следует прежний apt-текст.
+
 ## [6.6.0] - 2026-12-02
 
 **v6.6.0** - флаг установщика `--clients-subdir` кладёт файлы клиентов в отдельную папку `/root/awg/clients`.

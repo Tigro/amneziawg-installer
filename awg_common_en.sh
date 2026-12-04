@@ -2495,17 +2495,38 @@ awg31_restore_blocker() {
 }
 
 # _awg31_restore_blocker_reason <code> : the restore refusal reason as human text.
+#
+# 🔴 The repair commands belong to their OWN package family: on RPM there is neither
+# apt nor dkms, the module and the tools arrive from COPR. The family is resolved the
+# way awg31_restore_blocker resolves it - the AWG_PKG_MGR marker (the installer sets
+# it at step 0) and, when there was no step 0, _awg31_pkg_family. Otherwise a restore
+# on RPM would hand out a COPR verdict and advise commands apt owns. The declare -F
+# guard keeps the guess inside the function: the calling process must not see it, and
+# the function is sometimes called alone, without the library (a test evals it).
 _awg31_restore_blocker_reason() {
-    case "${1-}" in
+    local code="${1-}" rpmfix=0 fam="${AWG_PKG_MGR:-}"
+    [[ -n "$fam" ]] || { declare -F _awg31_pkg_family >/dev/null 2>&1 && fam=$(_awg31_pkg_family); }
+    [[ "$fam" == "dnf" ]] && rpmfix=1
+    case "$code" in
         arch_unknown)        printf '%s' "the machine architecture could not be determined, and not knowing it is not the same as knowing it fits" ;;
         arm)                 printf '%s' "the third line is not issued on the '$(_awg31_host_arch)' architecture: of ARM, it has been checked only on arm64 (little-endian aarch64)" ;;
         arch_unsupported)    printf '%s' "architecture '$(_awg31_host_arch)' has not been measured for the third line, the 3.1 profile needs x86_64 or arm64" ;;
         kernel)              printf '%s' "kernel $(uname -r) is older than 6.7, the 3.1 profile is not handed out on such kernels" ;;
-        tools_old)           printf '%s' "the awg tools are missing or do not understand the third-line parameters (the awg and timeout commands are needed); the fix: apt-get update && apt-get install amneziawg-tools, then apt-get install --only-upgrade amneziawg-tools" ;;
-        module_line2)        printf '%s' "the loaded kernel module does not understand the third-line parameters; the fix: apt-get update && apt-get install --only-upgrade amneziawg-dkms, then a reboot" ;;
+        tools_old)
+            if (( rpmfix )); then
+                printf '%s' "the awg tools are missing or do not understand the third-line parameters (the awg and timeout commands are needed); the fix: dnf -y install amneziawg-tools (the package lives in the AmneziaWG COPR repository, the installer adds it itself)"
+            else
+                printf '%s' "the awg tools are missing or do not understand the third-line parameters (the awg and timeout commands are needed); the fix: apt-get update && apt-get install amneziawg-tools, then apt-get install --only-upgrade amneziawg-tools"
+            fi ;;
+        module_line2)
+            if (( rpmfix )); then
+                printf '%s' "the loaded kernel module does not understand the third-line parameters; the fix: dnf -y install akmod-amneziawg on Fedora or dnf -y install kmod-amneziawg on Enterprise Linux, then a reboot"
+            else
+                printf '%s' "the loaded kernel module does not understand the third-line parameters; the fix: apt-get update && apt-get install --only-upgrade amneziawg-dkms, then a reboot"
+            fi ;;
         module_probe_failed) printf '%s' "could not check whether the loaded module understands the third line (where the probe stopped is in the log with --verbose)" ;;
         "")                  printf '%s' "the environment check gave no answer (the subprocess was cut short)" ;;
-        *)                   printf '%s' "unknown reason '${1-}'" ;;
+        *)                   printf '%s' "unknown reason '${code}'" ;;
     esac
 }
 

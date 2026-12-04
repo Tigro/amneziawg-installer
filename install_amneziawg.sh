@@ -115,8 +115,9 @@ AWG_EPEL_RPM_URL="https://dl.fedoraproject.org/pub/epel/epel-release-latest-%s.n
 AWG_RPM_TOOLS="amneziawg-tools"
 AWG_RPM_MODULE_FEDORA="akmod-amneziawg"
 AWG_RPM_MODULE_EL="kmod-amneziawg"
-# Пакеты apt-пути, которые на RPM нельзя ни ставить, ни оставлять: amneziawg-dkms
-# несёт второе дерево исходников модуля с тем же именем amneziawg.
+# Пакеты apt-пути, несущие второе дерево исходников модуля с тем же именем amneziawg.
+# Сам установщик их на RPM не ставит, а если такой уже стоит - оставляет его в покое и
+# уступает с предупреждением: см. _rpm_module_from_foreign_pkg.
 AWG_RPM_FOREIGN_PKGS="amneziawg-dkms amneziawg-kmod-amnezia"
 
 # Флаги CLI
@@ -1840,8 +1841,19 @@ awg31_environment_blocker() {
 # ⚠️ Причины делятся на постоянные (kernel, arm, arch_*) и временные
 # (tools_old, module_line2). Временные называют пакет, обновление которого их
 # лечит, чтобы человек не бросил машину, на которой всё почти готово.
+#
+# 🔴 Команды лечения принадлежат СВОЕМУ пакетному семейству. На apt это PPA и
+# DKMS, на RPM - пакеты из COPR, где ни apt, ни dkms нет: совет `apt-get install
+# --only-upgrade amneziawg-dkms` на Fedora не просто бесполезен, он отсылает
+# человека к инструменту, которого там не существует (тот же принцип уже
+# применён в _awg_module_probe_hint). Источник решения - маркер AWG_PKG_MGR,
+# который check_os_version выставляет на шаге 0: та же привычка, что у
+# _kernel_supports_awg3, - функцию зовут и изолированно (тесты, --diagnostic),
+# поэтому сама она в /etc/os-release не ходит. Пустое значение = apt, то есть
+# прежние тексты.
 _awg31_blocker_message() {
-    local code="${1-}"
+    local code="${1-}" rpmfix=0
+    [[ "${AWG_PKG_MGR:-}" == "dnf" ]] && rpmfix=1
     case "$code" in
         kernel)
             printf '%s' "Профиль AmneziaWG 3.1 на этом сервере не поднять: ядро $(uname -r) старее 6.7. На таких ядрах установщик сознательно не выдаёт профиль третьей линии: там он проверен меньше всего. Выход: поставьте с --protocol=2.0, это рабочий и поддерживаемый путь. Если третья линия нужна именно на этой машине, потребуется система с ядром 6.7 или новее."
@@ -1860,13 +1872,25 @@ _awg31_blocker_message() {
             printf '%s' "Профиль AmneziaWG 3.1 требует x86_64 или arm64, а здесь архитектура '$(_awg31_host_arch)'. Я её не мерил и выдавать на ней третью линию не буду. Выход: --protocol=2.0."
             ;;
         arch_unknown)
-            printf '%s' "Не удалось определить архитектуру машины, а не знать её - не то же самое, что знать, что она подходит. Выход: --protocol=2.0. Если считаете это ошибкой, пришлите вывод 'dpkg --print-architecture' и 'uname -m'."
+            if (( rpmfix )); then
+                printf '%s' "Не удалось определить архитектуру машины, а не знать её - не то же самое, что знать, что она подходит. Выход: --protocol=2.0. Если считаете это ошибкой, пришлите вывод 'uname -m' и 'rpm -q amneziawg-tools'."
+            else
+                printf '%s' "Не удалось определить архитектуру машины, а не знать её - не то же самое, что знать, что она подходит. Выход: --protocol=2.0. Если считаете это ошибкой, пришлите вывод 'dpkg --print-architecture' и 'uname -m'."
+            fi
             ;;
         tools_old)
-            printf '%s' "Установленные инструменты awg не понимают параметры третьей линии. Эта причина лечится обновлением инструментов: apt-get update && apt-get install --only-upgrade amneziawg-tools, затем запустите установщик снова. Либо поставьте с --protocol=2.0."
+            if (( rpmfix )); then
+                printf '%s' "Установленные инструменты awg не понимают параметры третьей линии. Эта причина лечится обновлением инструментов: dnf -y install amneziawg-tools (пакет лежит в COPR-репозитории AmneziaWG, установщик добавляет его сам), затем запустите установщик снова. Либо поставьте с --protocol=2.0."
+            else
+                printf '%s' "Установленные инструменты awg не понимают параметры третьей линии. Эта причина лечится обновлением инструментов: apt-get update && apt-get install --only-upgrade amneziawg-tools, затем запустите установщик снова. Либо поставьте с --protocol=2.0."
+            fi
             ;;
         module_line2)
-            printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением модуля: apt-get update && apt-get install --only-upgrade amneziawg-dkms, затем перезагрузка (модуль пересобирается под ваше ядро) и повторный запуск установщика. Либо поставьте с --protocol=2.0."
+            if (( rpmfix )); then
+                printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением пакета модуля из COPR-репозитория AmneziaWG: dnf -y install akmod-amneziawg на Fedora (его пересобирает служба akmods) либо dnf -y install kmod-amneziawg на Enterprise Linux, затем перезагрузка (без неё новый модуль не заработает) и повторный запуск установщика. Либо поставьте с --protocol=2.0."
+            else
+                printf '%s' "Загруженный модуль ядра amneziawg не понимает параметры третьей линии: он либо отвергает ключ защиты заголовков, либо принимает его молча и обратно не отдаёт. Профиль 3.1 на таком модуле собрался бы, а соединение бы не поднялось. Это лечится обновлением модуля: apt-get update && apt-get install --only-upgrade amneziawg-dkms, затем перезагрузка (модуль пересобирается под ваше ядро) и повторный запуск установщика. Либо поставьте с --protocol=2.0."
+            fi
             ;;
         module_probe_failed)
             printf '%s' "Не удалось проверить, понимает ли загруженный модуль параметры третьей линии: проба либо не смогла создать временный интерфейс и получить ответ, либо получила ответ, по которому поколение назвать нельзя. Причины бывают разные - права, состояние netlink, сетевое пространство имён контейнера. Мы не знаем, подходит ли модуль, а гадать здесь нельзя. Выход: поставьте с --protocol=2.0. Если считаете это ошибкой, пришлите вывод шести команд: 'ip link add awgprobe type amneziawg', 'awg set awgprobe s1 15 s2 15 s3 12 s4 12 header-protection-key <файл с ключом 32 байта в base64> content-padding-addition 32-128' (основная команда пробы; на ней проба тоже может остановиться), 'awg set awgprobe s1 15 s2 15 s3 12 s4 12', 'awg set awgprobe s1 15 s2 15 s3 12 s4 12 header-protection-key <тот же файл>', 'awg showconf awgprobe' (чтение обратно; на нём проба тоже может остановиться) и 'ip link del awgprobe' (последняя убирает временный интерфейс за собой). Файл ключа делается так: 'umask 077; awg genkey > /tmp/probekey', и уберите его за собой: 'rm -f /tmp/probekey'. Проба останавливается и до этих команд - если не удалось создать временный файл или 'awg genkey' не дал ключ нужной формы, - а также на третьей и четвёртой командах, то есть на обоих контрольных шагах. Первая команда - тоже точка остановки, и самая частая: если модуль не загружен, тип amneziawg не зарегистрирован и интерфейс не создаётся, хотя сам инструмент awg в системе есть. Быстрее, чем гонять команды руками: запустите установщик с --verbose, проба напишет в журнал, на чём именно она остановилась."
@@ -1971,8 +1995,16 @@ _awg31_post_fallback_allowed() {
 # допустим (установка не дошла до шага 6).
 _awg31_post_fallback() {
     local code="${1-}"
+    # 🔴 Команды лечения - своего пакетного семейства; см. 🔴 в
+    # _awg31_blocker_message. Здесь apt-вызовы остаются внутри сообщений die,
+    # иначе test_dpkg_conffile_prompt.bats принял бы строку переменной за реальный
+    # вызов apt.
     if [[ "$code" == tools_old ]] && ! command -v awg >/dev/null 2>&1; then
-        die "Профиль AmneziaWG 3.1 здесь не поднять, и автооткат на 2.0 невозможен: команды awg в системе нет вовсе, а без неё не работает ни одно поколение. Проверьте пакет amneziawg-tools (apt-get install amneziawg-tools) и запустите установщик снова."
+        if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+            die "Профиль AmneziaWG 3.1 здесь не поднять, и автооткат на 2.0 невозможен: команды awg в системе нет вовсе, а без неё не работает ни одно поколение. Проверьте пакет amneziawg-tools (dnf -y install amneziawg-tools) и запустите установщик снова."
+        else
+            die "Профиль AmneziaWG 3.1 здесь не поднять, и автооткат на 2.0 невозможен: команды awg в системе нет вовсе, а без неё не работает ни одно поколение. Проверьте пакет amneziawg-tools (apt-get install amneziawg-tools) и запустите установщик снова."
+        fi
     fi
     AWG_PROTOCOL="2.0"
     _awg_fallback_params
@@ -1984,7 +2016,11 @@ _awg31_post_fallback() {
         # Замер 5 oct 2026: инструменты второй линии с модулем третьей не задают
         # диапазоны H1-H4 (Invalid argument), то есть не применяют и наш набор 2.0.
         # Лечится это обновлением инструментов, а не проверкой модуля.
-        die "Профиль AmneziaWG 3.1 здесь не поднять: установленные инструменты awg не понимают параметры третьей линии (код причины: tools_old), и набор параметров 2.0 через них тоже не применился. Чаще всего это значит, что инструменты старее модуля ядра: с модулем третьей линии они не задают диапазоны H1-H4. Обновите инструменты (apt-get update && apt-get install --only-upgrade amneziawg-tools) и запустите установщик снова; init не изменён."
+        if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+            die "Профиль AmneziaWG 3.1 здесь не поднять: установленные инструменты awg не понимают параметры третьей линии (код причины: tools_old), и набор параметров 2.0 через них тоже не применился. Чаще всего это значит, что инструменты старее модуля ядра: с модулем третьей линии они не задают диапазоны H1-H4. Обновите инструменты (dnf -y install amneziawg-tools) и запустите установщик снова; init не изменён."
+        else
+            die "Профиль AmneziaWG 3.1 здесь не поднять: установленные инструменты awg не понимают параметры третьей линии (код причины: tools_old), и набор параметров 2.0 через них тоже не применился. Чаще всего это значит, что инструменты старее модуля ядра: с модулем третьей линии они не задают диапазоны H1-H4. Обновите инструменты (apt-get update && apt-get install --only-upgrade amneziawg-tools) и запустите установщик снова; init не изменён."
+        fi
     fi
     if (( _crc != 0 )); then
         die "Профиль AmneziaWG 3.1 здесь не поднять ($(_awg31_fallback_reason "$code"), код причины: ${code}), а набор параметров 2.0 модуль не принял или вернул не теми значениями. Рабочего 2.0 на этой машине установщик не видит, поэтому дальше не идёт; init не изменён. Запустите с --verbose, чтобы увидеть, на чём остановилась проба, и проверьте модуль: modprobe amneziawg; $(_awg_module_probe_hint)."
@@ -2004,17 +2040,35 @@ _awg31_post_fallback() {
 # Arg $2: код возврата гейта. Ненулевой - гейт сорвался, и его ответ (даже
 # известный код) не вердикт: тот же текст, что для неизвестного кода.
 _awg31_existing_refusal() {
-    local code="${1-}" rc="${2:-0}" fix=""
+    local code="${1-}" rc="${2:-0}" fix="" rpmfix=0
+    # 🔴 Лечение называет команды своего пакетного семейства; см. 🔴 в
+    # _awg31_blocker_message.
+    [[ "${AWG_PKG_MGR:-}" == "dnf" ]] && rpmfix=1
     if [[ "$rc" != 0 ]] || ! _awg31_code_in "$code" "$AWG31_FALLBACK_PRE_CODES $AWG31_FALLBACK_POST_CODES"; then
         printf '%s' "Гейт окружения 3.1 не дал ответа, которому можно верить (код причины '${code:-нет}', код возврата ${rc}): это внутренняя ошибка установщика или временный сбой, а не вывод о вашей машине. Установку не удаляйте и поколение не меняйте; запустите установщик снова с --verbose и, если повторится, сообщите об ошибке, приложив вывод."
         return 0
     fi
     case "$code" in
         kernel)              fix="Загрузите ядро 6.7 или новее (оно могло смениться при перезагрузке: uname -r) и запустите установщик снова." ;;
-        tools_old)           fix="Обновите инструменты: apt-get update && apt-get install --only-upgrade amneziawg-tools, затем запустите установщик снова." ;;
-        module_line2)        fix="Обновите модуль: apt-get update && apt-get install --only-upgrade amneziawg-dkms, перезагрузитесь и запустите установщик снова." ;;
+        tools_old)
+            if (( rpmfix )); then
+                fix="Обновите инструменты: dnf -y install amneziawg-tools, затем запустите установщик снова."
+            else
+                fix="Обновите инструменты: apt-get update && apt-get install --only-upgrade amneziawg-tools, затем запустите установщик снова."
+            fi ;;
+        module_line2)
+            if (( rpmfix )); then
+                fix="Обновите пакет модуля из COPR: dnf -y install akmod-amneziawg на Fedora либо dnf -y install kmod-amneziawg на Enterprise Linux, перезагрузитесь и запустите установщик снова."
+            else
+                fix="Обновите модуль: apt-get update && apt-get install --only-upgrade amneziawg-dkms, перезагрузитесь и запустите установщик снова."
+            fi ;;
         module_probe_failed) fix="Проверка могла сорваться по временной причине: запустите установщик снова с --verbose, в журнале будет, на чём она остановилась." ;;
-        arch_unknown)        fix="Проверьте, что отвечают dpkg --print-architecture и uname -m, и запустите установщик снова." ;;
+        arch_unknown)
+            if (( rpmfix )); then
+                fix="Проверьте, что отвечают uname -m и rpm -q amneziawg-tools, и запустите установщик снова."
+            else
+                fix="Проверьте, что отвечают dpkg --print-architecture и uname -m, и запустите установщик снова."
+            fi ;;
         *)                   fix="" ;;
     esac
     printf '%s' "Профиль AmneziaWG 3.1 этой установки сейчас не проходит проверку окружения: $(_awg31_fallback_reason "$code") (код причины: ${code}).${fix:+ ${fix}} Поколение установки при этом не меняется: она могла уже выдать профили 3.1. Если починить нельзя, путь на 2.0 - удаление (sudo bash $0 --uninstall) и новая установка с --protocol=2.0."
@@ -2710,6 +2764,14 @@ _rpm_repo_setup() {
     if ! _rpm_repo_has "$AWG_RPM_TOOLS"; then
         die "Репозиторий COPR $AWG_COPR_PROJECT (chroot $chroot) не отдаёт пакет $AWG_RPM_TOOLS. Проверьте: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery $AWG_RPM_TOOLS. Если COPR жив, а пакета нет - выпуск ${OS_ID:-?} ${OS_VERSION:-?} в него не собирается (ожидался chroot $chroot); список chroot'ов: https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT. Затем запустите установщик снова."
     fi
+    if _rpm_module_from_foreign_pkg; then
+        # Модуль несёт пакет, о котором шаг 2 уже предупредил, поэтому COPR спрашивает
+        # только утилиты. Требовать $modpkg здесь значило бы остановить установку из-за
+        # пакета, который сознательно не ставится.
+        log_debug "Модуль приходит из пакета apt-пути - $modpkg не требуется из COPR."
+        log "Репозиторий COPR проверен: $AWG_RPM_TOOLS доступен (chroot $chroot); модуль ядра приходит из установленного пакета, а не из COPR."
+        return 0
+    fi
     if ! _rpm_repo_has "$modpkg"; then
         die "Репозиторий COPR $AWG_COPR_PROJECT (chroot $chroot) отдаёт $AWG_RPM_TOOLS, но не отдаёт $modpkg - пакет с модулем ядра. Без модуля сервер не поднимется ни на каком профиле. Проверьте: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery '$modpkg' и список chroot'ов на https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT."
     fi
@@ -2717,9 +2779,12 @@ _rpm_repo_setup() {
     return 0
 }
 
-# _rpm_foreign_pkgs : пакеты apt-пути, случайно оказавшиеся в RPM-системе. Оставлять
-# их нельзя: amneziawg-dkms несёт своё дерево исходников модуля с тем же именем
-# amneziawg, и рядом окажутся два модуля - из пакета COPR и из DKMS.
+# _rpm_foreign_pkgs : пакеты apt-пути, найденные в RPM-системе. Они несут своё дерево
+# исходников модуля с тем же именем amneziawg, поэтому в машине оказываются два модуля
+# с одним именем - из DKMS и из пакета COPR, - и какой из них загрузится, зависит от
+# порядка в depmod. Найти такой пакет - не повод настаивать на его удалении: см.
+# _rpm_module_from_foreign_pkg, где установщик оставляет его в покое и вместо этого
+# отказывается от собственного пакета модуля.
 _rpm_foreign_pkgs() {
     local p found=""
     for p in $AWG_RPM_FOREIGN_PKGS; do
@@ -2729,6 +2794,19 @@ _rpm_foreign_pkgs() {
     done
     printf '%s' "${found% }"
     return 0
+}
+
+# _rpm_module_from_foreign_pkg : 0, если модуль ядра уже несёт пакет apt-пути -
+# amneziawg-dkms или amneziawg-kmod-amnezia - который кто-то принёс в RPM-систему
+# руками. Такой пакет не считается случайностью, которую установщик обязан отменить:
+# кто ставит DKMS на Fedora или Enterprise Linux, тот знает, что делает, и задача здесь
+# - сказать вслух, что нашлось, а не спорить. Поэтому вывод обратный - установщик
+# уступает собственному пакету модуля: два модуля amneziawg в одном дереве depmod
+# делают порядок загрузки лотереей, а первый из них уже на месте. Пустой
+# AWG_RPM_FOREIGN_PKGS или отсутствие такого пакета = модуль приходит из COPR, это
+# обычный RPM-путь.
+_rpm_module_from_foreign_pkg() {
+    [[ -n "$(_rpm_foreign_pkgs)" ]]
 }
 
 # _rpm_pkg_present : 0, если пакет установлен. Аналог _pkg_present для RPM: у dpkg и
@@ -2919,10 +2997,16 @@ _rpm_module_wait() {
 
 # _awg_module_probe_hint : что посоветовать посмотреть, когда модуль не принял
 # набор параметров 2.0. apt-путь живёт DKMS, RPM-путь - пакетами: совет «dkms
-# status» на Fedora уводит в никуда, команды dkms там нет вовсе.
+# status» на Fedora уводит в никуда, команды dkms там нет вовсе - кроме случая,
+# когда модуль несёт пакет apt-пути: тогда DKMS и есть то место, где этот модуль
+# живёт.
 _awg_module_probe_hint() {
     if _rpm_on; then
-        printf 'rpm -q %s; modinfo -k %s amneziawg' "$(_rpm_module_pkg)" "$(uname -r)"
+        if _rpm_module_from_foreign_pkg; then
+            printf 'rpm -q %s; dkms status amneziawg; modinfo -k %s amneziawg' "$(_rpm_foreign_pkgs)" "$(uname -r)"
+        else
+            printf 'rpm -q %s; modinfo -k %s amneziawg' "$(_rpm_module_pkg)" "$(uname -r)"
+        fi
     else
         printf 'dkms status amneziawg'
     fi
@@ -2937,6 +3021,32 @@ _rpm_repair_module() {
     modpkg="$(_rpm_module_pkg)"
     if ! _rpm_pkg_present "$AWG_RPM_TOOLS"; then
         log_error "Пакет $AWG_RPM_TOOLS не установлен - восстанавливать нечего. Установка: sudo bash $0"
+        return 1
+    fi
+    if _rpm_module_from_foreign_pkg; then
+        # Модуль здесь чиним не мы: он принадлежит пакету apt-пути, который поставили
+        # сознательно. Отправить человека к пакету COPR значило бы посоветовать ему
+        # создать ту самую пару модулей, которой эта команда и мешает, поэтому делается
+        # только часть, не зависящая от источника модуля - дерево модулей и подпись.
+        log_warn "Модуль несёт $(_rpm_foreign_pkgs): пакеты с модулем из COPR ($AWG_RPM_MODULE_FEDORA, $AWG_RPM_MODULE_EL) не трогаются - модуль ищется в DKMS: dkms status amneziawg."
+        if ! _rpm_module_ready; then
+            _rpm_module_depmod
+            if _rpm_module_ready; then
+                log "Готово: после depmod модуль появился для $(uname -r)."
+            else
+                log_error "Модуля amneziawg для ядра $(uname -r) нет, а модуль принадлежит DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot."
+                _rpm_secureboot_note
+                return 1
+            fi
+        else
+            log "Модуль amneziawg для ядра $(uname -r) на месте: $(modinfo -F filename amneziawg 2>/dev/null)."
+        fi
+        if modprobe amneziawg 2>/dev/null; then
+            log "Модуль загружен."
+            return 0
+        fi
+        log_warn "Модуль найден, но modprobe amneziawg отказывает - смотрите dmesg | tail; чаще всего это подпись (Secure Boot) или несоответствие ABI."
+        _rpm_secureboot_note
         return 1
     fi
     if ! _rpm_pkg_present "$modpkg"; then
@@ -6496,7 +6606,18 @@ create_diagnostic_report() {
             # DKMS на RPM-пути нет: модуль принадлежит пакету. Спрашивается то, что
             # на этом пути отвечает за «модуль есть под моё ядро»: пакеты,
             # weak-updates/akmods и Secure Boot.
-            echo "N/A (RPM-путь: модуль приходит пакетом, DKMS не используется)"
+            if [[ -n "$(_rpm_foreign_pkgs)" ]]; then
+                # Модуль ожидается от пакета apt-пути, поэтому DKMS здесь - ровно то, что
+                # нужно видеть поддержке; строка ниже солгала бы.
+                echo "модуль ожидается от $(_rpm_foreign_pkgs), спрашиваю DKMS напрямую:"
+                if command -v dkms >/dev/null 2>&1; then
+                    dkms status 2>/dev/null || echo "N/A (dkms status вернул ошибку)"
+                else
+                    echo "N/A (пакет apt-пути установлен, но команды dkms в PATH нет)"
+                fi
+            else
+                echo "N/A (RPM-путь: модуль приходит пакетом, DKMS не используется)"
+            fi
             echo "--- RPM packages (rpm -qa 'amneziawg*') ---"
             rpm -qa 'amneziawg*' 2>/dev/null | sort || echo "N/A"
             rpm -q "$(_rpm_module_pkg)" 2>&1 || true
@@ -8461,18 +8582,27 @@ _ppa_probe_suite() {
 step2_install_rpm() {
     local foreign modpkg
     # apt-пакеты по соседству: amneziawg-dkms несёт второе дерево исходников
-    # модуля с тем же именем amneziawg. Рядом с пакетом из COPR он даёт два модуля,
-    # и какой из них загрузится - зависит от порядка в depmod.
+    # модуля с тем же именем amneziawg. Это не случайность, которую установщик обязан
+    # отменить - кто принёс DKMS-сборку в RPM-систему, тот знает, что делает, - поэтому
+    # пакет остаётся и модуль ожидается от него. Чего не происходит: подкладывать рядом
+    # пакет COPR с модулем того же имени. Два модуля amneziawg в одном дереве depmod
+    # делают порядок загрузки лотереей.
     foreign="$(_rpm_foreign_pkgs)"
     if [[ -n "$foreign" ]]; then
-        die "В RPM-системе найдены пакеты apt-пути AmneziaWG: $foreign. Они несут второй модуль amneziawg (DKMS), и рядом с пакетом из COPR получится лотерея, какой из двух загрузится. Удалите их: sudo dnf remove $foreign -y, затем запустите установщик снова."
+        log_warn "Найдены пакеты apt-пути AmneziaWG: $foreign. Оставляю их как есть, модуль ядра ожидается от них: $AWG_RPM_MODULE_FEDORA и $AWG_RPM_MODULE_EL из COPR не ставятся."
+        log_warn "Модуль для ядра $(uname -r) должен собрать сам DKMS - проверьте: dkms status amneziawg. Если этот пакет оказался ошибкой, удалите его (sudo dnf remove $foreign -y) и запустите установщик снова - тогда модуль придёт из пакета COPR."
     fi
 
     _rpm_repo_setup
 
     modpkg="$(_rpm_module_pkg)"
-    log "Установка пакетов AmneziaWG: $AWG_RPM_TOOLS и $modpkg..."
-    install_packages "$AWG_RPM_TOOLS" "$modpkg"
+    if [[ -n "$foreign" ]]; then
+        log "Установка пакетов AmneziaWG: $AWG_RPM_TOOLS (модуль ядра приходит из $foreign)..."
+        install_packages "$AWG_RPM_TOOLS"
+    else
+        log "Установка пакетов AmneziaWG: $AWG_RPM_TOOLS и $modpkg..."
+        install_packages "$AWG_RPM_TOOLS" "$modpkg"
+    fi
 
     if ! command -v awg >/dev/null 2>&1; then
         die "Пакет $AWG_RPM_TOOLS установлен, но команды awg в PATH нет. Проверьте: rpm -ql $AWG_RPM_TOOLS | grep bin. Затем запустите установщик снова."
@@ -8482,8 +8612,16 @@ step2_install_rpm() {
     # рабочий, просто не будет QR-кодов и vpn:// в консоли, поэтому не die.
     _rpm_install_tolerant qrencode
 
-    # Модуль. На Fedora его собирает akmods фоном, на EL он в пакете и готов сразу.
-    if ! _rpm_module_wait; then
+    # Модуль. На Fedora его собирает akmods фоном, на EL он в пакете и готов сразу. С
+    # модулем apt-пути ни один сборщик не делает ничего - DKMS сделал своё дело при
+    # установке того пакета, - поэтому один depmod и одна честная проверка, без ожидания
+    # сборщика, который никогда не запустится.
+    if [[ -n "$foreign" ]]; then
+        _rpm_module_depmod
+        if ! _rpm_module_ready; then
+            die "Модуль ядра ожидается от $foreign, но ядра $(uname -r) модуля amneziawg не имеет. Смотрите: dkms status amneziawg (собран ли он и установлен ли для этого ядра?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot. Или удалите $foreign (sudo dnf remove $foreign -y) и запустите установщик снова - тогда модуль придёт из пакета COPR."
+        fi
+    elif ! _rpm_module_wait; then
         die "Модуль ядра amneziawg не появился для ядра $(uname -r). Пакет $modpkg установлен, но ядро его не видит: так бывает при включённом Secure Boot (инструкция выше), после обновления ядра раньше пакета или при неполном обновлении. Проверьте: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y, затем перезагрузитесь и запустите установщик снова."
     fi
     log "Модуль amneziawg готов: $(_rpm_module_info)"

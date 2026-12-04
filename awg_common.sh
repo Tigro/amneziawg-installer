@@ -2431,17 +2431,38 @@ awg31_restore_blocker() {
 }
 
 # _awg31_restore_blocker_reason <код> : причина отказа restore человеческим текстом.
+#
+# 🔴 Команды лечения принадлежат СВОЕМУ пакетному семейству: на RPM ни apt, ни dkms
+# нет, модуль и утилиты приезжают из COPR. Семейство берётся тем же способом, что и
+# в awg31_restore_blocker: маркер AWG_PKG_MGR (его выставляет установщик на шаге 0),
+# а если шага 0 не было - через _awg31_pkg_family. Иначе restore на RPM выдавал бы
+# вердикт по COPR, а лечение советовало командами apt. Guard declare -F держит эту
+# догадку внутри функции: вызывающий процесс не должен её увидеть, да и функцию
+# зовут иногда одну, без библиотеки (тест поднимает её через eval).
 _awg31_restore_blocker_reason() {
-    case "${1-}" in
+    local code="${1-}" rpmfix=0 fam="${AWG_PKG_MGR:-}"
+    [[ -n "$fam" ]] || { declare -F _awg31_pkg_family >/dev/null 2>&1 && fam=$(_awg31_pkg_family); }
+    [[ "$fam" == "dnf" ]] && rpmfix=1
+    case "$code" in
         arch_unknown)        printf '%s' "архитектура машины не определилась, а не знать её - не то же самое, что знать, что она подходит" ;;
         arm)                 printf '%s' "на архитектуре '$(_awg31_host_arch)' третья линия не выдаётся: из ARM она проверена только на arm64 (aarch64 little-endian)" ;;
         arch_unsupported)    printf '%s' "архитектура '$(_awg31_host_arch)' под третью линию не мерена, профиль 3.1 требует x86_64 или arm64" ;;
         kernel)              printf '%s' "ядро $(uname -r) старее 6.7, на таких ядрах профиль 3.1 не выдаётся" ;;
-        tools_old)           printf '%s' "инструменты awg не найдены или не понимают параметры третьей линии (нужны команды awg и timeout); лечится так: apt-get update && apt-get install amneziawg-tools, затем apt-get install --only-upgrade amneziawg-tools" ;;
-        module_line2)        printf '%s' "загруженный модуль ядра не понимает параметры третьей линии; лечится так: apt-get update && apt-get install --only-upgrade amneziawg-dkms, затем перезагрузка" ;;
+        tools_old)
+            if (( rpmfix )); then
+                printf '%s' "инструменты awg не найдены или не понимают параметры третьей линии (нужны команды awg и timeout); лечится так: dnf -y install amneziawg-tools (пакет лежит в COPR-репозитории AmneziaWG, установщик добавляет его сам)"
+            else
+                printf '%s' "инструменты awg не найдены или не понимают параметры третьей линии (нужны команды awg и timeout); лечится так: apt-get update && apt-get install amneziawg-tools, затем apt-get install --only-upgrade amneziawg-tools"
+            fi ;;
+        module_line2)
+            if (( rpmfix )); then
+                printf '%s' "загруженный модуль ядра не понимает параметры третьей линии; лечится так: dnf -y install akmod-amneziawg на Fedora либо dnf -y install kmod-amneziawg на Enterprise Linux, затем перезагрузка"
+            else
+                printf '%s' "загруженный модуль ядра не понимает параметры третьей линии; лечится так: apt-get update && apt-get install --only-upgrade amneziawg-dkms, затем перезагрузка"
+            fi ;;
         module_probe_failed) printf '%s' "не удалось проверить, понимает ли загруженный модуль третью линию (на чём остановилась проба - в журнале с --verbose)" ;;
         "")                  printf '%s' "проверка окружения не дала ответа (подпроцесс оборвался)" ;;
-        *)                   printf '%s' "неизвестная причина '${1-}'" ;;
+        *)                   printf '%s' "неизвестная причина '${code}'" ;;
     esac
 }
 

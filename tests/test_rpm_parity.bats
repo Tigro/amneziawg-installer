@@ -19,7 +19,8 @@ _rpm_funcs() {
     printf '%s\n' \
         _awg_pkg_family _os_vars_fill _rpm_on _rpm_target _rpm_module_pkg \
         _rpm_repo_write _rpm_copr_enable _rpm_repo_has _rpm_repo_setup \
-        _rpm_install_tolerant _rpm_foreign_pkgs _rpm_module_ready _rpm_module_depmod \
+        _rpm_install_tolerant _rpm_foreign_pkgs _rpm_module_from_foreign_pkg \
+        _rpm_module_ready _rpm_module_depmod \
         _rpm_secureboot_state _rpm_secureboot_note _rpm_module_wait _rpm_module_info \
         _rpm_repair_module _rpm_copr_repo_files _rpm_uninstall_packages \
         setup_firewalld _firewalld_teardown step1_finalize step1_update_rpm \

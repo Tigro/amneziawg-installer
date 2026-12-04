@@ -112,8 +112,9 @@ AWG_EPEL_RPM_URL="https://dl.fedoraproject.org/pub/epel/epel-release-latest-%s.n
 AWG_RPM_TOOLS="amneziawg-tools"
 AWG_RPM_MODULE_FEDORA="akmod-amneziawg"
 AWG_RPM_MODULE_EL="kmod-amneziawg"
-# apt-path packages that must never be installed or left behind on RPM:
-# amneziawg-dkms carries a second source tree of a module also called amneziawg.
+# apt-path packages carrying a second source tree of a module also called amneziawg.
+# The installer never installs them on RPM, and if one is already installed it leaves
+# it alone and steps aside with a warning: see _rpm_module_from_foreign_pkg.
 AWG_RPM_FOREIGN_PKGS="amneziawg-dkms amneziawg-kmod-amnezia"
 
 # CLI flags
@@ -1899,8 +1900,19 @@ awg31_environment_blocker() {
 # ⚠️ The reasons split into permanent (kernel, arm, arch_*) and temporary
 # (tools_old, module_line2). The temporary ones name the package whose upgrade
 # fixes them, so that nobody abandons a machine that is almost ready.
+#
+# 🔴 The repair commands belong to their OWN package family. On apt that is the PPA
+# and DKMS; on RPM the packages come from COPR, where neither apt nor dkms exists:
+# advising `apt-get install --only-upgrade amneziawg-dkms` on Fedora does not just
+# nothing, it sends a person to a tool that is not there (_awg_module_probe_hint
+# already follows the same rule). The source of the decision is the AWG_PKG_MGR
+# marker check_os_version sets at step 0 - the same habit as in
+# _kernel_supports_awg3: the function is also called in isolation (tests,
+# --diagnostic), so it must not go reading /etc/os-release by itself. An empty
+# value means apt, that is, the texts as they always were.
 _awg31_blocker_message() {
-    local code="${1-}"
+    local code="${1-}" rpmfix=0
+    [[ "${AWG_PKG_MGR:-}" == "dnf" ]] && rpmfix=1
     case "$code" in
         kernel)
             printf '%s' "The AmneziaWG 3.1 profile will not run on this server: kernel $(uname -r) is older than 6.7. On such kernels the installer deliberately does not hand out the third-line profile: that is where it is tested least. Way out: install with --protocol=2.0, which is a working and supported path. If you need the third line on this very machine, it takes a system with kernel 6.7 or newer."
@@ -1920,13 +1932,25 @@ _awg31_blocker_message() {
             printf '%s' "The AmneziaWG 3.1 profile requires x86_64 or arm64, and this machine is '$(_awg31_host_arch)'. I have not measured it and will not emit the third line there. Way out: --protocol=2.0."
             ;;
         arch_unknown)
-            printf '%s' "The machine architecture could not be determined, and not knowing it is not the same as knowing it fits. Way out: --protocol=2.0. If you believe this is wrong, send the output of 'dpkg --print-architecture' and 'uname -m'."
+            if (( rpmfix )); then
+                printf '%s' "The machine architecture could not be determined, and not knowing it is not the same as knowing it fits. Way out: --protocol=2.0. If you believe this is wrong, send the output of 'uname -m' and 'rpm -q amneziawg-tools'."
+            else
+                printf '%s' "The machine architecture could not be determined, and not knowing it is not the same as knowing it fits. Way out: --protocol=2.0. If you believe this is wrong, send the output of 'dpkg --print-architecture' and 'uname -m'."
+            fi
             ;;
         tools_old)
-            printf '%s' "The installed awg tools do not understand third-line parameters. This one is fixed by upgrading the tools: apt-get update && apt-get install --only-upgrade amneziawg-tools, then run the installer again. Or install with --protocol=2.0."
+            if (( rpmfix )); then
+                printf '%s' "The installed awg tools do not understand third-line parameters. This one is fixed by upgrading the tools: dnf -y install amneziawg-tools (the package lives in the AmneziaWG COPR repository, the installer adds it itself), then run the installer again. Or install with --protocol=2.0."
+            else
+                printf '%s' "The installed awg tools do not understand third-line parameters. This one is fixed by upgrading the tools: apt-get update && apt-get install --only-upgrade amneziawg-tools, then run the installer again. Or install with --protocol=2.0."
+            fi
             ;;
         module_line2)
-            printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, then a reboot (the module is rebuilt for your kernel) and another run of the installer. Or install with --protocol=2.0."
+            if (( rpmfix )); then
+                printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module package from the AmneziaWG COPR repository: dnf -y install akmod-amneziawg on Fedora (the akmods service rebuilds it) or dnf -y install kmod-amneziawg on Enterprise Linux, then a reboot (without it the new module does not take effect) and another run of the installer. Or install with --protocol=2.0."
+            else
+                printf '%s' "The loaded amneziawg kernel module does not understand the third-line parameters: it either refuses the header protection key or takes it without a word and does not give it back. A 3.1 profile would be written on such a module and the connection would never come up. This one is fixed by updating the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, then a reboot (the module is rebuilt for your kernel) and another run of the installer. Or install with --protocol=2.0."
+            fi
             ;;
         module_probe_failed)
             printf '%s' "Whether the loaded module understands the third-line parameters could not be checked: the probe either could not create a temporary interface and get an answer, or got an answer that does not name the generation. The reasons differ - permissions, the state of netlink, the network namespace of a container. We do not know whether the module fits, and guessing is not an option here. Way out: install with --protocol=2.0. If you think this is wrong, send the output of six commands: 'ip link add awgprobe type amneziawg', 'awg set awgprobe s1 15 s2 15 s3 12 s4 12 header-protection-key <a file with a 32-byte key in base64> content-padding-addition 32-128' (the main command of the probe; the probe can stop here too), 'awg set awgprobe s1 15 s2 15 s3 12 s4 12', 'awg set awgprobe s1 15 s2 15 s3 12 s4 12 header-protection-key <the same file>', 'awg showconf awgprobe' (the read back; the probe can stop here too) and 'ip link del awgprobe' (the last one takes the temporary interface away again). The key file is made like this: 'umask 077; awg genkey > /tmp/probekey', and take it away afterwards: 'rm -f /tmp/probekey'. The probe also stops before any of these commands - if it cannot create a temporary file, or if 'awg genkey' does not give a key of the right shape - and on the third and fourth commands, that is on either control step. The first command is a stopping point too, and the most common one: if the module is not loaded, the amneziawg link type is not registered and the interface is not created, even though the awg tool itself is present. Quicker than running the commands by hand: start the installer with --verbose and the probe writes to the log where exactly it stopped."
@@ -2034,8 +2058,16 @@ _awg31_post_fallback_allowed() {
 # install has not reached step 6).
 _awg31_post_fallback() {
     local code="${1-}"
+    # 🔴 The repair commands belong to their own package family; see the 🔴 in
+    # _awg31_blocker_message. The apt calls stay inside the die messages here: put
+    # them in a variable and test_dpkg_conffile_prompt.bats would read that line as
+    # a real apt call.
     if [[ "$code" == tools_old ]] && ! command -v awg >/dev/null 2>&1; then
-        die "The AmneziaWG 3.1 profile cannot run here, and a fallback to 2.0 is impossible: there is no awg command at all, and no generation works without it. Check the amneziawg-tools package (apt-get install amneziawg-tools) and run the installer again."
+        if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+            die "The AmneziaWG 3.1 profile cannot run here, and a fallback to 2.0 is impossible: there is no awg command at all, and no generation works without it. Check the amneziawg-tools package (dnf -y install amneziawg-tools) and run the installer again."
+        else
+            die "The AmneziaWG 3.1 profile cannot run here, and a fallback to 2.0 is impossible: there is no awg command at all, and no generation works without it. Check the amneziawg-tools package (apt-get install amneziawg-tools) and run the installer again."
+        fi
     fi
     AWG_PROTOCOL="2.0"
     _awg_fallback_params
@@ -2047,7 +2079,11 @@ _awg31_post_fallback() {
         # Measured 5 oct 2026: second-line tools with a third-line module cannot set
         # the H1-H4 ranges (Invalid argument), so they do not apply our 2.0 set either.
         # The cure is newer tools, not a module check.
-        die "The AmneziaWG 3.1 profile cannot run here: the installed awg tools do not understand third-line parameters (reason code: tools_old), and the 2.0 parameter set did not apply through them either. Most often this means the tools are older than the kernel module: with a third-line module they cannot set the H1-H4 ranges. Upgrade the tools (apt-get update && apt-get install --only-upgrade amneziawg-tools) and run the installer again; the init is unchanged."
+        if [[ "${AWG_PKG_MGR:-}" == "dnf" ]]; then
+            die "The AmneziaWG 3.1 profile cannot run here: the installed awg tools do not understand third-line parameters (reason code: tools_old), and the 2.0 parameter set did not apply through them either. Most often this means the tools are older than the kernel module: with a third-line module they cannot set the H1-H4 ranges. Upgrade the tools (dnf -y install amneziawg-tools) and run the installer again; the init is unchanged."
+        else
+            die "The AmneziaWG 3.1 profile cannot run here: the installed awg tools do not understand third-line parameters (reason code: tools_old), and the 2.0 parameter set did not apply through them either. Most often this means the tools are older than the kernel module: with a third-line module they cannot set the H1-H4 ranges. Upgrade the tools (apt-get update && apt-get install --only-upgrade amneziawg-tools) and run the installer again; the init is unchanged."
+        fi
     fi
     if (( _crc != 0 )); then
         die "The AmneziaWG 3.1 profile cannot run here ($(_awg31_fallback_reason "$code"), reason code: ${code}), and the module refused the 2.0 parameter set or returned different values. The installer sees no working 2.0 on this machine and stops; the init is unchanged. Run with --verbose to see where the probe stopped, and check the module: modprobe amneziawg; $(_awg_module_probe_hint)."
@@ -2067,17 +2103,35 @@ _awg31_post_fallback() {
 # Arg $2: the gate exit code. Non-zero means the gate failed, and its answer
 # (even a known code) is no verdict: the same text as for an unknown code.
 _awg31_existing_refusal() {
-    local code="${1-}" rc="${2:-0}" fix=""
+    local code="${1-}" rc="${2:-0}" fix="" rpmfix=0
+    # 🔴 The repair names the commands of its own package family; see the 🔴 in
+    # _awg31_blocker_message.
+    [[ "${AWG_PKG_MGR:-}" == "dnf" ]] && rpmfix=1
     if [[ "$rc" != 0 ]] || ! _awg31_code_in "$code" "$AWG31_FALLBACK_PRE_CODES $AWG31_FALLBACK_POST_CODES"; then
         printf '%s' "The 3.1 environment gate gave no answer that can be trusted (reason code '${code:-none}', exit code ${rc}): it is an internal installer error or a transient failure, not a finding about your machine. Do not remove the installation and do not change its generation; run the installer again with --verbose and, if it repeats, report the error with the output attached."
         return 0
     fi
     case "$code" in
         kernel)              fix="Boot kernel 6.7 or newer (it may have changed on a reboot: uname -r) and run the installer again." ;;
-        tools_old)           fix="Upgrade the tools: apt-get update && apt-get install --only-upgrade amneziawg-tools, then run the installer again." ;;
-        module_line2)        fix="Upgrade the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, reboot and run the installer again." ;;
+        tools_old)
+            if (( rpmfix )); then
+                fix="Upgrade the tools: dnf -y install amneziawg-tools, then run the installer again."
+            else
+                fix="Upgrade the tools: apt-get update && apt-get install --only-upgrade amneziawg-tools, then run the installer again."
+            fi ;;
+        module_line2)
+            if (( rpmfix )); then
+                fix="Upgrade the COPR module package: dnf -y install akmod-amneziawg on Fedora or dnf -y install kmod-amneziawg on Enterprise Linux, reboot and run the installer again."
+            else
+                fix="Upgrade the module: apt-get update && apt-get install --only-upgrade amneziawg-dkms, reboot and run the installer again."
+            fi ;;
         module_probe_failed) fix="The check may have failed for a passing reason: run the installer again with --verbose, the log will say where it stopped." ;;
-        arch_unknown)        fix="Check what dpkg --print-architecture and uname -m answer and run the installer again." ;;
+        arch_unknown)
+            if (( rpmfix )); then
+                fix="Check what uname -m and rpm -q amneziawg-tools answer and run the installer again."
+            else
+                fix="Check what dpkg --print-architecture and uname -m answer and run the installer again."
+            fi ;;
         *)                   fix="" ;;
     esac
     printf '%s' "The AmneziaWG 3.1 profile of this installation does not pass the environment check right now: $(_awg31_fallback_reason "$code") (reason code: ${code}).${fix:+ ${fix}} The generation of the installation does not change: it may already have handed out 3.1 profiles. If it cannot be repaired, the way to 2.0 is removal (sudo bash $0 --uninstall) and a new install with --protocol=2.0."
@@ -2791,6 +2845,14 @@ _rpm_repo_setup() {
     if ! _rpm_repo_has "$AWG_RPM_TOOLS"; then
         die "The COPR repository $AWG_COPR_PROJECT (chroot $chroot) does not serve the package $AWG_RPM_TOOLS. Check: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery $AWG_RPM_TOOLS. If COPR is alive but the package is not there - the release ${OS_ID:-?} ${OS_VERSION:-?} is not built into it (a chroot $chroot was expected); the chroot list: https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT. Then run the installer again."
     fi
+    if _rpm_module_from_foreign_pkg; then
+        # The module is carried by the package step 2 has just warned about, so COPR is
+        # asked only for the tools. Demanding $modpkg here would stop the installation
+        # over a package that is deliberately not going to be installed.
+        log_debug "The module comes from the package of the apt path - $modpkg is not required from COPR."
+        log "COPR repository checked: $AWG_RPM_TOOLS is available (chroot $chroot); the kernel module comes from the installed package, not from COPR."
+        return 0
+    fi
     if ! _rpm_repo_has "$modpkg"; then
         die "The COPR repository $AWG_COPR_PROJECT (chroot $chroot) serves $AWG_RPM_TOOLS but not $modpkg - the package carrying the kernel module. Without the module no server comes up on any profile. Check: sudo dnf --disablerepo='*' --enablerepo='$AWG_COPR_REPO_ID' repoquery '$modpkg' and the chroot list at https://copr.fedorainfracloud.org/coprs/$AWG_COPR_PROJECT."
     fi
@@ -2798,10 +2860,12 @@ _rpm_repo_setup() {
     return 0
 }
 
-# _rpm_foreign_pkgs : apt-path packages that ended up in an RPM system by
-# accident. They must not be left there: amneziawg-dkms carries its own source
-# tree for a module also called amneziawg, and two modules would sit side by side
-# - one from the COPR package, one from DKMS.
+# _rpm_foreign_pkgs : apt-path packages found in an RPM system. They carry their
+# own source tree of a module also called amneziawg, so the machine ends up with
+# two modules of one name - one from DKMS, one from the COPR package - and which
+# of them loads depends on the order in depmod. Finding one is therefore not a
+# reason to insist on removing it: see _rpm_module_from_foreign_pkg, where the
+# installer leaves it alone and gives up its own module package instead.
 _rpm_foreign_pkgs() {
     local p found=""
     for p in $AWG_RPM_FOREIGN_PKGS; do
@@ -2811,6 +2875,19 @@ _rpm_foreign_pkgs() {
     done
     printf '%s' "${found% }"
     return 0
+}
+
+# _rpm_module_from_foreign_pkg : 0 when the kernel module is already carried by a
+# package of the apt path - amneziawg-dkms or amneziawg-kmod-amnezia - which someone
+# brought onto an RPM system by hand. Such a package is not treated as an accident the
+# installer has to undo: whoever installs DKMS on Fedora or Enterprise Linux knows what
+# they are doing, and the job here is to say out loud what was found, not to argue. So
+# the conclusion runs the other way - the installer gives up its own module package:
+# two amneziawg modules in one depmod tree make the load order a lottery, and the first
+# of them is already in place. Empty AWG_RPM_FOREIGN_PKGS or no foreign package = the
+# COPR package is the module source, which is the ordinary RPM path.
+_rpm_module_from_foreign_pkg() {
+    [[ -n "$(_rpm_foreign_pkgs)" ]]
 }
 
 # _rpm_pkg_present : 0 when the package is installed. The RPM counterpart of
@@ -3006,10 +3083,15 @@ _rpm_module_wait() {
 # _awg_module_probe_hint : what to tell a person to look at when the module
 # refused the 2.0 parameter set. The apt path lives on DKMS, the RPM path on
 # packages: advice to run "dkms status" on Fedora leads nowhere, there is no dkms
-# command there at all.
+# command there at all - unless the module is carried by a package of the apt path,
+# for then DKMS is exactly where that module lives.
 _awg_module_probe_hint() {
     if _rpm_on; then
-        printf 'rpm -q %s; modinfo -k %s amneziawg' "$(_rpm_module_pkg)" "$(uname -r)"
+        if _rpm_module_from_foreign_pkg; then
+            printf 'rpm -q %s; dkms status amneziawg; modinfo -k %s amneziawg' "$(_rpm_foreign_pkgs)" "$(uname -r)"
+        else
+            printf 'rpm -q %s; modinfo -k %s amneziawg' "$(_rpm_module_pkg)" "$(uname -r)"
+        fi
     else
         printf 'dkms status amneziawg'
     fi
@@ -3025,6 +3107,32 @@ _rpm_repair_module() {
     modpkg="$(_rpm_module_pkg)"
     if ! _rpm_pkg_present "$AWG_RPM_TOOLS"; then
         log_error "The package $AWG_RPM_TOOLS is not installed - there is nothing to restore. To install: sudo bash $0"
+        return 1
+    fi
+    if _rpm_module_from_foreign_pkg; then
+        # The module here is not ours to fix: it belongs to the apt-path package that
+        # was installed deliberately. Sending the person to the COPR package would mean
+        # advising them to create the pair of modules this command exists to avoid, so
+        # only the source-agnostic part is done - the module tree and the signature.
+        log_warn "The module is carried by $(_rpm_foreign_pkgs): the packages carrying the module of COPR ($AWG_RPM_MODULE_FEDORA, $AWG_RPM_MODULE_EL) are not touched - the module is looked for in DKMS: dkms status amneziawg."
+        if ! _rpm_module_ready; then
+            _rpm_module_depmod
+            if _rpm_module_ready; then
+                log "Done: after depmod the module appeared for $(uname -r)."
+            else
+                log_error "There is no amneziawg module for kernel $(uname -r), and the module belongs to DKMS: dkms status amneziawg, sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot."
+                _rpm_secureboot_note
+                return 1
+            fi
+        else
+            log "The module amneziawg for kernel $(uname -r) is in place: $(modinfo -F filename amneziawg 2>/dev/null)."
+        fi
+        if modprobe amneziawg 2>/dev/null; then
+            log "Module loaded."
+            return 0
+        fi
+        log_warn "The module was found, but modprobe amneziawg refuses - look at dmesg | tail; most often it is the signature (Secure Boot) or an ABI mismatch."
+        _rpm_secureboot_note
         return 1
     fi
     if ! _rpm_pkg_present "$modpkg"; then
@@ -6641,7 +6749,18 @@ create_diagnostic_report() {
             # There is no DKMS on the RPM path: the module belongs to the package. What
             # is asked instead is what answers "the module exists for my kernel" on this
             # path: the packages, weak-updates/akmods and Secure Boot.
-            echo "N/A (RPM path: the module comes as a package, DKMS is not used)"
+            if [[ -n "$(_rpm_foreign_pkgs)" ]]; then
+                # The module is expected from the package of the apt path, so DKMS is
+                # exactly what support needs to see here - the line below would lie.
+                echo "the module is expected from $(_rpm_foreign_pkgs), DKMS is asked directly:"
+                if command -v dkms >/dev/null 2>&1; then
+                    dkms status 2>/dev/null || echo "N/A (dkms status returned an error)"
+                else
+                    echo "N/A (the package of the apt path is installed, but there is no dkms command in PATH)"
+                fi
+            else
+                echo "N/A (RPM path: the module comes as a package, DKMS is not used)"
+            fi
             echo "--- RPM packages (rpm -qa 'amneziawg*') ---"
             rpm -qa 'amneziawg*' 2>/dev/null | sort || echo "N/A"
             rpm -q "$(_rpm_module_pkg)" 2>&1 || true
@@ -8635,18 +8754,27 @@ _ppa_probe_suite() {
 step2_install_rpm() {
     local foreign modpkg
     # apt packages nearby: amneziawg-dkms carries a second source tree of the module
-    # under the same name amneziawg. Next to the COPR package that gives two modules,
-    # and which of them loads depends on the order in depmod.
+    # under the same name amneziawg. This is not an accident the installer has to undo -
+    # whoever brought a DKMS build onto an RPM system knows what they are doing - so the
+    # package stays and the module is expected from it. What does not happen is putting
+    # the COPR package with a module of the same name next to it: two amneziawg modules
+    # in one depmod tree make the load order a lottery.
     foreign="$(_rpm_foreign_pkgs)"
     if [[ -n "$foreign" ]]; then
-        die "AmneziaWG packages from the apt path were found on an RPM system: $foreign. They carry a second amneziawg module (DKMS), and side by side with the COPR package it becomes a lottery which of the two loads. Remove them: sudo dnf remove $foreign -y, then run the installer again."
+        log_warn "Found AmneziaWG packages of the apt path: $foreign. They are left as they are, and the kernel module is expected from them: $AWG_RPM_MODULE_FEDORA and $AWG_RPM_MODULE_EL are not installed from COPR."
+        log_warn "The module has to be built for kernel $(uname -r) by DKMS itself - check: dkms status amneziawg. If this package turned out to be a mistake, remove it (sudo dnf remove $foreign -y) and run the installer again - then the module comes from the COPR package."
     fi
 
     _rpm_repo_setup
 
     modpkg="$(_rpm_module_pkg)"
-    log "Installing the AmneziaWG packages: $AWG_RPM_TOOLS and $modpkg..."
-    install_packages "$AWG_RPM_TOOLS" "$modpkg"
+    if [[ -n "$foreign" ]]; then
+        log "Installing the AmneziaWG packages: $AWG_RPM_TOOLS (the kernel module comes from $foreign)..."
+        install_packages "$AWG_RPM_TOOLS"
+    else
+        log "Installing the AmneziaWG packages: $AWG_RPM_TOOLS and $modpkg..."
+        install_packages "$AWG_RPM_TOOLS" "$modpkg"
+    fi
 
     if ! command -v awg >/dev/null 2>&1; then
         die "The package $AWG_RPM_TOOLS is installed, but there is no awg command in PATH. Check: rpm -ql $AWG_RPM_TOOLS | grep bin. Then run the installer again."
@@ -8658,8 +8786,15 @@ step2_install_rpm() {
     _rpm_install_tolerant qrencode
 
     # The module. On Fedora akmods builds it in the background, on EL it is inside the
-    # package and ready at once.
-    if ! _rpm_module_wait; then
+    # package and ready at once. With a module of the apt path neither builder has
+    # anything to do - DKMS did its work when that package was installed - so there is
+    # one depmod and one honest check, without waiting for a builder that never starts.
+    if [[ -n "$foreign" ]]; then
+        _rpm_module_depmod
+        if ! _rpm_module_ready; then
+            die "The kernel module is expected from $foreign, but kernel $(uname -r) has no amneziawg module. Look at: dkms status amneziawg (is it built and installed for this kernel?), sudo dkms autoinstall -k $(uname -r), sudo depmod -a && sudo reboot. Or remove $foreign (sudo dnf remove $foreign -y) and run the installer again - then the module comes from the COPR package."
+        fi
+    elif ! _rpm_module_wait; then
         die "The amneziawg kernel module did not appear for kernel $(uname -r). The package $modpkg is installed, but the kernel does not see it: that happens with Secure Boot turned on (the instructions above), after the kernel was updated ahead of the package, or on an incomplete update. Check: modinfo -k $(uname -r) amneziawg; rpm -q $modpkg; sudo dnf upgrade -y, then reboot and run the installer again."
     fi
     log "The amneziawg module is ready: $(_rpm_module_info)"

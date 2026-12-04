@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`amneziawg-dkms` inside an RPM system no longer stops the installation.** Step 2 used to refuse when it found apt-path packages (`amneziawg-dkms`, `amneziawg-kmod-amnezia`) and demanded their removal. A package someone brought into an RPM system is now treated as installed on purpose: the installer warns, leaves it alone and does not install the module package from COPR (`akmod-amneziawg` on Fedora, `kmod-amneziawg` on Enterprise Linux) - two `amneziawg` modules in one `depmod` tree make the load order a lottery, and the first of them is already in place. Only `amneziawg-tools` comes from COPR then, the repository is checked for the tools rather than for the module, and the module is verified without waiting for akmods or weak-updates. If DKMS has built nothing for the running kernel, the installation stops and names the ways out: `dkms status amneziawg` with `sudo dkms autoinstall -k $(uname -r)`, or remove the apt-path package and run the installer again - then the module comes from COPR. On such a machine `--repair-module` no longer sends a person to `dnf install kmod-amneziawg`, and `--diagnostic` asks `dkms status` instead of printing "DKMS is not used".
+
+### Fixed
+
+- **The 3.1 environment refusal now advises the commands of its own package family.** On RPM (Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL) the `tools_old` and `module_line2` texts told a person to run `apt-get update && apt-get install --only-upgrade amneziawg-tools` and `amneziawg-dkms`, although neither apt nor dkms exists there: the tools and the module come from COPR. The family now picks the commands - on apt the text stays as it was, on dnf the refusal names `dnf -y install amneziawg-tools` and the module package from COPR, `akmod-amneziawg` on Fedora and `kmod-amneziawg` on Enterprise Linux. The same fix covers the step 3 fallback refusal when the `awg` command is missing, the refusal for a running 3.1 install and the reason `manage restore` prints; where a refusal asks for architecture diagnostics, `uname -m` and `rpm -q amneziawg-tools` are asked for instead of `dpkg --print-architecture`. The family comes from the `AWG_PKG_MGR` marker the installer sets at step 0, and `manage` resolves it from the `OS_ID` recorded at install time and `/etc/os-release` - an empty marker keeps the old apt text.
+
 ## [6.6.0] - 2026-12-02
 
 **v6.6.0** - the installer flag `--clients-subdir` puts client files into a separate folder, `/root/awg/clients`.

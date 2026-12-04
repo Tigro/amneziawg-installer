@@ -177,6 +177,56 @@ _blocker() {
     done
 }
 
+# _reason_txt <lib> <code> <family apt|dnf|""> [os_id] : the reason text of the
+# library with the family pinned the way restore gets it. An empty family leaves
+# the marker unset, so the resolution itself is what runs - then os_id keeps the
+# result independent of the machine the suite runs on.
+_reason_txt() {
+    local lib="$1" code="$2" mgr="${3-apt}" osid="${4-}"
+    MGR="$mgr" OSID="$osid" timeout 30 bash -c '
+        log() { :; }; log_warn() { :; }; log_error() { :; }; log_debug() { :; }
+        source "$1" >/dev/null 2>&1 || true
+        [[ -z "$MGR" ]] || export AWG_PKG_MGR="$MGR"
+        [[ -z "$OSID" ]] || export OS_ID="$OSID"
+        _awg31_restore_blocker_reason "$2"
+    ' _ "$lib" "$code"
+}
+
+@test "restore: the repair commands belong to the package family, both languages" {
+    # A restore refusal on RPM that advised apt-get sent the owner of a Fedora box
+    # after a package manager the system does not have: there the tools and the
+    # module package come from COPR. The text follows the same family the verdict
+    # was made under, and manage resolves it without step 0 (OS_ID, then
+    # /etc/os-release) - the marker alone is not enough there.
+    local lib code apttxt dnftxt
+    for lib in "$R/awg_common.sh" "$R/awg_common_en.sh"; do
+        for code in tools_old module_line2; do
+            apttxt=$(_reason_txt "$lib" "$code" apt)
+            dnftxt=$(_reason_txt "$lib" "$code" dnf)
+            [ -n "$apttxt" ] && [ -n "$dnftxt" ] || { echo "$lib $code: an empty text"; return 1; }
+            [[ "$apttxt" != "$dnftxt" ]] || { echo "$lib $code: one text for both families"; return 1; }
+            [[ "$apttxt" == *"apt-get"* ]] || { echo "$lib $code (apt): lost apt-get: $apttxt"; return 1; }
+            [[ "$dnftxt" == *"dnf -y install"* ]] || { echo "$lib $code (dnf): no dnf command: $dnftxt"; return 1; }
+            [[ "$dnftxt" != *"apt-get"* ]] || { echo "$lib $code (dnf): advises apt: $dnftxt"; return 1; }
+            [[ "$dnftxt" != *"dkms"* ]] || { echo "$lib $code (dnf): advises dkms: $dnftxt"; return 1; }
+        done
+        # The COPR packages by name, each in its own refusal.
+        [[ "$(_reason_txt "$lib" tools_old dnf)" == *"amneziawg-tools"* ]] \
+            || { echo "$lib tools_old (dnf): the tools package is not named"; return 1; }
+        dnftxt=$(_reason_txt "$lib" module_line2 dnf)
+        [[ "$dnftxt" == *"akmod-amneziawg"* && "$dnftxt" == *"kmod-amneziawg"* ]] \
+            || { echo "$lib module_line2 (dnf): the module packages are not named: $dnftxt"; return 1; }
+        # Without the marker - the manage path - the recorded OS_ID decides, so an
+        # RPM server gets the RPM advice and an apt server keeps the PPA one.
+        for code in tools_old module_line2; do
+            [[ "$(_reason_txt "$lib" "$code" "" almalinux)" == *"dnf -y install"* ]] \
+                || { echo "$lib $code: an EL server without the marker did not get the RPM advice"; return 1; }
+            [[ "$(_reason_txt "$lib" "$code" "" ubuntu)" == *"apt-get"* ]] \
+                || { echo "$lib $code: an apt server without the marker lost the PPA advice"; return 1; }
+        done
+    done
+}
+
 @test "restore blocker: every code has its own reason text, both languages" {
     local lib code txt seen
     for lib in "$R/awg_common.sh" "$R/awg_common_en.sh"; do

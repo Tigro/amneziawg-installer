@@ -151,6 +151,44 @@ run_argparse() {
     [[ "$output" != *"amneziawg-tools"* ]]
 }
 
+@test "the repair commands belong to the package family, both twins" {
+    # On RPM there is no apt and no dkms: the advice that named
+    # `apt-get install --only-upgrade amneziawg-dkms` sent a Fedora owner to a tool
+    # the system does not have. The module and the tools come from COPR there, so
+    # the family marker picks the text, and an unset marker stays on the apt one -
+    # which is what every test above relies on.
+    local script code apttxt dnftxt
+    for script in "$INSTALL_RU" "$INSTALL_EN"; do
+        build_harness "$script"
+        for code in tools_old module_line2 arch_unknown; do
+            apttxt=$(AWG_PKG_MGR=apt bash -c "source '$TEST_DIR/harness.sh'; _awg31_blocker_message '$code'")
+            dnftxt=$(AWG_PKG_MGR=dnf bash -c "source '$TEST_DIR/harness.sh'; _awg31_blocker_message '$code'")
+            [ -n "$apttxt" ] && [ -n "$dnftxt" ] || { echo "$script $code: an empty text"; return 1; }
+            [[ "$apttxt" != "$dnftxt" ]] || { echo "$script $code: one text for both families"; return 1; }
+            # Both families still name the way out, and the RPM one never sends a
+            # person to a package manager that is not in the system.
+            [[ "$dnftxt" == *"--protocol=2.0"* ]] || { echo "$script $code (dnf): no way out"; return 1; }
+            [[ "$dnftxt" != *"apt-get"* ]] || { echo "$script $code (dnf): advises apt: $dnftxt"; return 1; }
+            [[ "$dnftxt" != *"dkms"* ]] || { echo "$script $code (dnf): advises dkms: $dnftxt"; return 1; }
+            # Only the temporary reasons carry a repair command; arch_unknown asks
+            # for a diagnostic, and that one is checked below.
+            if [[ "$code" != arch_unknown ]]; then
+                [[ "$dnftxt" == *"dnf -y install"* ]] || { echo "$script $code (dnf): no dnf command: $dnftxt"; return 1; }
+                [[ "$apttxt" == *"apt-get"* ]] || { echo "$script $code (apt): lost apt-get: $apttxt"; return 1; }
+            fi
+        done
+        # The COPR packages by name: the tools, and the module of each RPM branch.
+        for phrase in "amneziawg-tools" "akmod-amneziawg" "kmod-amneziawg"; do
+            dnftxt=$(AWG_PKG_MGR=dnf bash -c "source '$TEST_DIR/harness.sh'; _awg31_blocker_message tools_old; _awg31_blocker_message module_line2")
+            [[ "$dnftxt" == *"$phrase"* ]] || { echo "$script: the RPM texts do not name $phrase"; return 1; }
+        done
+        # The diagnostic asked for on RPM is the one that exists there.
+        dnftxt=$(AWG_PKG_MGR=dnf bash -c "source '$TEST_DIR/harness.sh'; _awg31_blocker_message arch_unknown")
+        [[ "$dnftxt" == *"rpm -q"* && "$dnftxt" != *"dpkg"* ]] \
+            || { echo "$script arch_unknown (dnf): asks for the wrong tool: $dnftxt"; return 1; }
+    done
+}
+
 @test "a refusal says nothing about which module this machine gets" {
     # 🔴 The neighbouring message tests CANNOT catch what went wrong here, and
     # that is the point of this one. They assert the seven texts are non-empty,

@@ -368,6 +368,8 @@ echo "module amneziawg -p" > /sys/kernel/debug/dynamic_debug/control
 
 Коды причин: `kernel`, `arm` (32-битный ARM; до v6.2.0 - любой ARM), `arch_unsupported`, `arch_unknown` (проверяются на шаге 0 и ещё раз на шаге 3); `tools_old`, `module_line2`, `module_probe_failed` (шаг 3).
 
+Команды лечения отказ называет по пакетному семейству хоста: на Ubuntu и Debian это `apt-get update && apt-get install --only-upgrade amneziawg-tools` и тот же вызов для `amneziawg-dkms`, на RPM - `dnf -y install amneziawg-tools` и пакет модуля из COPR (`akmod-amneziawg` на Fedora, `kmod-amneziawg` на Enterprise Linux). DKMS на RPM не используется, и советов про `dkms` там не будет - единственный случай, когда они появляются, это модуль, который в системе уже несёт пакет apt-пути (`amneziawg-dkms`); он разобран в разделе DKMS.
+
 <!-- hosts:begin -->
 <!-- Собирается scripts/update-client-tables.sh из docs/support-matrix.json и
      ответов проверки шага 0 в установщике. Руками не править. -->
@@ -1371,6 +1373,8 @@ graph TD
 ### DKMS
 
 Пересборка модуля ядра `amneziawg` при обновлении ядра. Проверка: `dkms status`.
+
+На RPM-пути DKMS не используется: модуль приезжает пакетом из COPR (`akmod-amneziawg` на Fedora, `kmod-amneziawg` на Enterprise Linux). Исключение - RPM-система, в которой уже стоит `amneziawg-dkms` (или `amneziawg-kmod-amnezia`): такой пакет установщик считает поставленным намеренно. Он его не удаляет и установку не прерывает - он предупреждает и не ставит пакет модуля из COPR, потому что два модуля `amneziawg` в одном дереве `depmod` делают порядок загрузки лотереей, а первый уже на месте. Из COPR тогда ставятся только `amneziawg-tools`, готовность модуля проверяется без ожидания akmods и weak-updates, а `--repair-module` и `--diagnostic` спрашивают DKMS (`dkms status amneziawg`), а не пакеты COPR. Если DKMS-сборки под работающее ядро нет, установщик останавливается и называет оба выхода: пересобрать модуль через DKMS либо удалить пакет apt-пути и запустить установщик снова - тогда модуль придёт из COPR.
 
 <a id="keygen-adv"></a>
 ### Генерация ключей и конфигов
